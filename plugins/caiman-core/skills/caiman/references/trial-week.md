@@ -94,7 +94,7 @@ When `recap_due` is true (the free week has 48 hours or less left and the first 
 
 - **What's live:** each change applied and read back, from the VIP Machine's records, `MEMBER_DIRECTED_LOG.py` and the plan.
 - **What's waiting** for the member's go.
-- **When results are due** for each change, from the VIP Machine and the plan. An ad change is measured about four weeks after it's made, and a listing change on four weeks of sales. Claim no results.
+- **When results are due** for each change, from the VIP Machine and the plan. An ad or price change is read from its first full day and has its result within its first week; a listing change's trend is read from its first full day too, on its own page, and its four weeks are its result. A four-week read follows an ad or price change as a check. Claim no results.
 - **The business** in three to five numbers from the business view, with their dates.
 - **The CDQ score:** each product scored, now and after the proposed copy (section 8), and which of its fixes are live.
 - **Next week's plan**, from `NEXT_STEP.py`.

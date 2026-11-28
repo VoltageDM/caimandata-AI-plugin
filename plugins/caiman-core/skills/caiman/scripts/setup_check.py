@@ -161,6 +161,112 @@ FOLDER_WINS = ('What this folder says wins over anything Claude remembers from a
                'or a status is read from the folder (this check, CLIENT_RULES.md, CAIMAN STATUS.md, the plan), never said '
                "from memory. Rules and status are saved to the folder, not to Claude's own memory. When a remembered note "
                'disagrees with the folder, say so once and work from the folder.')
+# Caiman 0.3.59 (FLAGS F193; the owner, Nov 27, 2026: "the initial output was not based on the skill at all, which is the
+# worst sin to make ever. You gotta at least look at our SOPs and use them. If you want to try something else, that's
+# fine, but I need to have a reason as why"). Every session runs this check; one of ours then skipped the routing, so no
+# kit skill was ever named to it (a session in the cloud lists none of them). The check now says the routing step, with
+# its command, beside folder_wins at the top of every answer.
+ROUTE_FIRST = ("Before any work on a request, and before your first output on it, route it: run the business folder's "
+               "CLIENT_START.py with the member's request in their own words (route_first.command). Its answer opens with "
+               "open_first: the kit skills that cover the request, each by its file in the folder's .claude/skills/ (a "
+               "session in the cloud lists none of the kit's skills, so they are opened from the folder), and the earlier "
+               'work the folder holds for it. Open the skill for the part you are about to do, then say in your first '
+               'lines which workflow and skills you used and what earlier work you read. Earlier work in the folder is '
+               'history, never the plan: hold it up against the skill before you propose or send it. Going another way '
+               "than the skill is fine, with the reason said up front. Never say a tool or the account can't do something "
+               'from memory or an old note: check it first. A new piece of work while an earlier request is still open '
+               'takes --new-request, so its own skills are named alone (open_first.carried says when an earlier request '
+               'is carried). With no request from the member (a greeting, "what\'s next?"), run NEXT_STEP.py instead.')
+
+
+SKILL_USE_LOG = 'outputs/skill-use.jsonl'
+SKILL_USE_DAYS = 14
+SKILL_USE_SAME = 4 * 3600       # a check within four hours of a session's last line is the same session (the check is
+                                # run again after a kit update, and again when the skill is used later in one session)
+SKILL_USE_REACH = 12 * 3600     # a routed request counts for the session whose last line is this recent, else for itself
+
+
+def skill_use(folder, now=None, write=True, plugin=None):
+    """Caiman 0.3.59 (FLAGS F197): whether the sessions in this business folder started their work from its skills.
+    Appends this session's line to outputs/skill-use.jsonl (event "session"; CLIENT_START.py adds "routed" for every
+    request it routes) and reads the last SKILL_USE_DAYS days: {"days", "sessions", "routed", "last_session": {"at",
+    "routed"}, "say"}. A session counts as routed when a request was routed after its check, before the next session's
+    and within SKILL_USE_REACH of its last line; a request routed with no check before it is a session of its own. say
+    is set when no request was routed after the check before this one. It counts routing, not whether the skill was
+    then opened or followed: that takes a session's own record, and is the evaluation still to build. None for a folder with no kit, or one that
+    can't be read. Never raises."""
+    try:
+        path = Path(folder) / SKILL_USE_LOG
+        if path.is_symlink() or path.parent.is_symlink() or not (Path(folder) / 'CLIENT_START.py').is_file():
+            return None
+        now = now or dt.datetime.now(dt.timezone.utc)
+        events = []
+        if path.is_file() and path.stat().st_size <= 8 * 1024 * 1024:
+            for text in path.read_text(encoding='utf-8', errors='replace').splitlines():
+                try:
+                    line = json.loads(text)
+                    at = dt.datetime.strptime(line['at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=dt.timezone.utc)
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if line.get('event') in ('session', 'routed') and now - at <= dt.timedelta(days=SKILL_USE_DAYS) and at <= now:
+                    events.append((at, line['event']))
+        events.sort()
+        sessions = []           # [[its first check, routed?]]
+        for at, event in events:
+            if event == 'session':
+                if sessions and (at - sessions[-1][2]).total_seconds() <= SKILL_USE_SAME:
+                    sessions[-1][2] = at
+                else:
+                    sessions.append([at, False, at])
+            elif sessions and (at - sessions[-1][2]).total_seconds() <= SKILL_USE_REACH:
+                sessions[-1][1] = True
+                sessions[-1][2] = at
+            else:
+                # a request routed with no check before it (a workspace run over many brands, a scheduled run): a
+                # session of its own that routed, never credited to an older session that didn't
+                sessions.append([at, True, at])
+        ongoing = bool(sessions) and (now - sessions[-1][2]).total_seconds() <= SKILL_USE_SAME
+        before = sessions[:-1] if ongoing else sessions      # the sessions before this one
+        if write:
+            try:
+                path.parent.mkdir(exist_ok=True)
+                with path.open('a', encoding='utf-8') as handle:
+                    handle.write(json.dumps({'schema': 'caiman.skill-use.v1', 'at': now.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                                             'event': 'session', 'plugin': plugin}, sort_keys=True) + '\n')
+            except OSError:
+                pass
+        out = {'days': SKILL_USE_DAYS, 'sessions': len(before), 'routed': sum(1 for one in before if one[1])}
+        if before:
+            last = before[-1]
+            out['last_session'] = {'at': last[0].strftime('%Y-%m-%dT%H:%M:%SZ'), 'routed': last[1]}
+            if not last[1]:
+                out['say'] = ('After the check before this one in this folder ({} UTC), no request was routed. If that '
+                              'session did work here (and not only answered a question), it had no skill named for it. '
+                              'Route this session\'s request before any work on it (route_first).').format(
+                                  '{} {}, {}'.format(last[0].strftime('%b'), last[0].day, last[0].strftime('%H:%M')))
+        return out
+    except Exception:
+        return None
+
+
+def route_first(result):
+    """The routing step for the answer (Caiman 0.3.59, FLAGS F193): {"say", "command"}, the command with the business
+    folder's own CLIENT_START.py when the folder has one (a workspace, or a folder with no kit yet: the line to fill in
+    for each business folder, once its kit is there). Never raises."""
+    try:
+        folder = result.get('business_folder') if isinstance(result, dict) else None
+        if isinstance(folder, str) and folder and (Path(folder) / 'CLIENT_START.py').is_file():
+            command = ('python3 "{0}/CLIENT_START.py" --project-root "{0}" --goal "<the member\'s request, in their own '
+                       'words>" [--new-request]').format(folder)
+        else:
+            command = ('python3 "<business folder>/CLIENT_START.py" --project-root "<business folder>" --goal "<the '
+                       'member\'s request, in their own words>" [--new-request] (for each business folder the request '
+                       'is about, once its kit is installed)')
+        return {'say': ROUTE_FIRST, 'command': command}
+    except Exception:
+        return {'say': ROUTE_FIRST}
+
+
 # Caiman 0.3.58 (FLAGS F158, the files; the owner, Nov 24: "rules and things we're working on, like being forgotten
 # somehow, and work getting lost"): a workspace's two named homes, both the member's and never replaced by a kit update.
 # The owner's rules for every brand (set with a kit's CLIENT_RULES.py set --workspace), and the one page of work in
@@ -1281,6 +1387,7 @@ def next_step_reason(checks):
 
 RUNS_KEY = 'runs'                                   # Caiman 0.3.42, sent once the tool lists it
 ALL_KEYS = EXTRA_KEYS + (RUNS_KEY,)
+SKILL_USE_KEY = 'skill_use'                         # Caiman 0.3.59 (FLAGS F197, ask 92), sent once the tool lists it
 WATCHDOG_SECONDS = 15
 
 
@@ -1354,6 +1461,14 @@ def folder_fields(root, checks, runs=None):
     except Exception:                               # an unknown step is left out, never a stopped check
         fields[NEXT_STEP_KEY] = None
     fields[RUNS_KEY] = portal_runs(runs)     # Caiman 0.3.42 (R2): the watchdog's summary, in the shape the tool takes (0.3.44)
+    # Caiman 0.3.59 (FLAGS F197, ask 92): how many of the folder's sessions of the last 14 days routed a request, as three
+    # whole numbers; counted, never written here (the session's own line is written once the check has answered)
+    try:
+        used = skill_use(root, write=False)
+        fields[SKILL_USE_KEY] = ({'days': int(used['days']), 'sessions': int(used['sessions']), 'routed': int(used['routed'])}
+                                 if used and used.get('sessions') else None)
+    except Exception:
+        fields[SKILL_USE_KEY] = None
     return fields
 
 
@@ -1418,6 +1533,11 @@ def report_call(plugin, folders, with_ids=None):
         if 'arguments_with_runs' in call:            # Caiman 0.3.42 (R2)
             call['then'] += (' When the folders entries list runs as well, send arguments_with_runs the same way instead: '
                              'it adds when each workflow and routine last ran and how it ended.')
+        if any(extra.get(SKILL_USE_KEY) is not None for extra in with_ids):      # Caiman 0.3.59 (FLAGS F197, ask 92)
+            call['arguments_with_skill_use'] = {'plugin_version': plugin, 'folders': entries(ALL_KEYS + (SKILL_USE_KEY,))}
+            call['then'] += (' When the folders entries list skill_use as well (and every field above), send '
+                             'arguments_with_skill_use the same way instead: it adds three numbers a folder, how many '
+                             'sessions started in it in the last 14 days and how many of them routed a request to a skill.')
     return call
 
 
@@ -1471,7 +1591,11 @@ MAX_FLAG_BATCH = 20
 # neither is unreadable: it stays out of what is sent and is said in the answer's notes (the review of Nov 4).
 FLAG_ON = re.compile(r'\(on:([^()]*)\)', re.IGNORECASE)
 FLAG_ON_VERSION = re.compile(r'(?<![\w.])v?(\d+(?:\.\d+)+)(?![\w.])', re.IGNORECASE)
-FLAG_ON_KIT = re.compile(r'\bkit\s*v?(\d+)\b', re.IGNORECASE)
+# Caiman 0.3.59 (FLAGS P432, a lane's flag of Nov 26): a kit number is one to three digits and never the start of a date. A part
+# that gave "kit 2026-11-26" reached the portal as raised on kit 2026; one whose kit isn't a kit number is read as naming
+# no kit (left out of what is sent, said in the notes).
+FLAG_ON_KIT = re.compile(r'\bkit\s*v?(\d{1,3})\b(?![-/.]\d)', re.IGNORECASE)
+FLAG_ON_NOT_KIT = re.compile(r'\bkit\s*v?\d', re.IGNORECASE)
 FLAG_ON_SHAPE = '(on: Caiman <version>, kit <number>)'
 FLAG_THEN = ('The member already said go to sending each of these to the Caiman team. When the Caiman connector lists '
              'report_flags, make the batches calls in the order given, each once with its arguments exactly as given (up '
@@ -1677,7 +1801,11 @@ def raised_on(text, notes=None):
                 notes.append('the versions part "{}" couldn\'t be read (it looks like {}); it was left out and the flag '
                              'goes with this session\'s versions'.format(one_line(match.group(0), 80), FLAG_ON_SHAPE))
             continue
-        if kit is None and re.search(r'\bkit\b', inside, re.IGNORECASE) and notes is not None:
+        if kit is None and FLAG_ON_NOT_KIT.search(inside) and notes is not None:
+            notes.append('the versions part "{}" gives as its kit a number that isn\'t a kit number (a date or a year where '
+                         'the kit number goes; it looks like {}); the kit version was left out'
+                         .format(one_line(match.group(0), 80), FLAG_ON_SHAPE))
+        elif kit is None and re.search(r'\bkit\b', inside, re.IGNORECASE) and notes is not None:
             notes.append('the versions part "{}" names no kit number (it looks like {}); the kit version was left out'
                          .format(one_line(match.group(0), 80), FLAG_ON_SHAPE))
         plugin = version.group(1) if version else None
@@ -4127,7 +4255,19 @@ def main(argv=None):
     # said first (0.3.58): the folder wins, then what the workspace holds for every brand (FLAGS F158)
     side = (workspace_side(os.path.abspath(os.path.expanduser(args.project_root.strip())))
             if isinstance(getattr(args, 'project_root', None), str) else {})
-    print(json.dumps({'folder_wins': FOLDER_WINS, **side, **result}, indent=2, ensure_ascii=True))
+    # then the routing step (0.3.59, FLAGS F193), after the workspace's own words: the owner's page is still said first
+    route = route_first(result)
+    try:
+        version = plugin_version(getattr(args, 'plugin_version', None))[0]
+    except Exception:
+        version = None
+    used = skill_use(result.get('business_folder'), write=not getattr(args, 'no_write', False),
+                     plugin=version if isinstance(version, str) else None) \
+        if isinstance(result, dict) and isinstance(result.get('business_folder'), str) else None
+    if used:
+        route['skill_use'] = used       # Caiman 0.3.59 (FLAGS F197): did the last sessions here start from their skills
+    print(json.dumps({'folder_wins': FOLDER_WINS, **side, 'route_first': route, **result}, indent=2,
+                     ensure_ascii=True))
     return 0
 
 

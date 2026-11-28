@@ -1248,6 +1248,13 @@ def workspace_section(brands):
         "workflow with the skill's `workspace.py run`: one brand at a time, each in its own business folder with its own "
         "account, ending with one combined summary. Finish a brand and save its summary before starting the next.",
         "- **One brand named:** work in that brand's business folder only, exactly as for a single business.",
+        # Caiman 0.3.59 (FLAGS F193): a workspace is where the owner's own sessions run, and one of them built A+
+        # without opening the A+ skill
+        "- **Route every request before any work on it, and before your first output on it:** run that brand's "
+        "`CLIENT_START.py --project-root <its folder> --goal \"<the request, in the member's words>\"`. Its answer opens "
+        "with `open_first`: the kit skills that cover the request (in that folder's `.claude/skills/`; a session in the "
+        "cloud lists none of them) and the earlier work the folder holds for it. Open the skill, say in your first lines "
+        "which workflow and skills you used, and treat a draft already in the folder as history, never the plan.",
         '- **A request for one brand that names none:** ask once: "Which brand, or all of them?"',
         "- **Never mix brands.** One brand's data, files and account IDs never go into another brand's work or folder. "
         "If one brand fails or needs the member's answer, the others carry on; list it at the end.",
@@ -3228,7 +3235,39 @@ def next_answer(root, path, data, command, extra=None, session=None, take_over_b
                                                              ''.join(' ' + note for note in notes)),
                   how_to_continue=('Do task for this brand only, following task.rules; save its summary, record it with '
                                    'task.when_done, then run task.next (it names this run and this session).'))
+    spacing = lane_spacing(data, entry, moment)
+    if spacing:
+        # Caiman 0.3.59 (FLAGS P407, a brand's flag of Nov 25): the connector's safety-net limit (about 60 requests a minute
+        # a user) is shared by every lane; with 9 lanes reading at once a lane's first five reads and a later seven polls
+        # were all refused rate_limited. A brand handed out while others started this last minute waits its turn first
+        answer['start_after_seconds'] = spacing['seconds']
+        answer['how_to_continue'] = ('Wait {} seconds before this brand\'s first connector call: {} other {} started in '
+                                     'the last minute, and the connector\'s limit (about {} requests a minute) is shared '
+                                     'by every lane. A read refused rate_limited is asked again after its retry_after, '
+                                     'never counted as failed. Then: {}').format(
+                                         spacing['seconds'], spacing['others'], 'lane' if spacing['others'] == 1 else 'lanes',
+                                         CONNECTOR_PER_MINUTE, answer['how_to_continue'])
     return answer
+
+
+LANE_SPACING_SECONDS = 12   # Caiman 0.3.59 (FLAGS P407): between the first reads of lanes started within a minute
+LANE_SPACING_MOST = 90
+CONNECTOR_PER_MINUTE = 60   # the connector's safety-net throttle, a user's requests a minute (laravel_throttle)
+
+
+def lane_spacing(data, entry, moment):
+    """Caiman 0.3.59 (FLAGS P407): {"seconds", "others"} for a brand handed out while other brands of this run were
+    handed out in the last minute (its lane waits its turn before its first connector call), or None."""
+    others = 0
+    for item in data.get('brands') or []:
+        if item is entry or item.get('id') == (entry or {}).get('id') or item.get('status') != 'in-progress':
+            continue
+        since = parse_time(item.get('claimed_at') or item.get('started_at'))
+        if since is not None and 0 <= (moment - since).total_seconds() <= 60:
+            others += 1
+    if not others:
+        return None
+    return {'seconds': min(LANE_SPACING_MOST, others * LANE_SPACING_SECONDS), 'others': others}
 
 
 # ---------------------------------------------------------------- reports first, for the report-heavy workflows (0.3.17)
@@ -5826,11 +5865,37 @@ def dashboard_after_run(root, data):
     if not have:
         return None
     argv = [str(Path(__file__).resolve()), 'dashboard', '--workspace', str(root), '--built']
+    if data.get('name'):
+        argv += ['--run', str(data['name'])]       # Caiman 0.3.59: the run's go list goes on All brands' page
     return {'command': command_line(argv),
             'words': ("Each brand's check ended by building its own Caiman Dashboard. Put them together now with "
                       "dashboard.command: it merges the pages as built and builds none again, and its answer names a "
                       "brand whose page is from an earlier day. Look at the merged page (its merged.fallback) before "
-                      "you give it. Publishing or deploying it is the member's step, as they have it set up.")}
+                      "you give it. Attach the pages to the handoff (Caiman 0.3.59): the dashboard answer's "
+                      "merged.attach lists All brands' page, with the run's go list on it, and each brand's own page. "
+                      "Publishing or deploying them is the member's step, as they have it set up.")}
+
+
+def run_with_handoff(root, name=None, hours=36):
+    """Caiman 0.3.59: the run file whose handoff goes on All brands' reworked page: the run named, else the newest run
+    with a handoff that started in the last 36 hours; None when there is none."""
+    now = dt.datetime.now(dt.timezone.utc)
+    for path, data in all_runs(root):
+        if name:
+            if data.get('name') == name or path.stem == name:
+                return path if isinstance(data.get('handoff'), dict) else None
+            continue
+        if not isinstance(data.get('handoff'), dict):
+            continue
+        try:
+            started = dt.datetime.fromisoformat(str(data.get('started_at')).replace('Z', '+00:00'))
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=dt.timezone.utc)
+        except ValueError:
+            continue
+        if (now - started).total_seconds() <= hours * 3600:
+            return path
+    return None
 
 
 def cmd_dashboard(args):
@@ -5887,12 +5952,28 @@ def cmd_dashboard(args):
                 built.append((brand, folder, program))
         results.append(entry)
     merged, earlier, last = None, [], None
+    handoff_left_out = None
     if built:
         def kit_rank(item):
             number = re.sub(r'\D', '', str(item[0].get('kit_version') or ''))
             return (parse_version(item[0].get('kit_core_version') or '') or (0, 0, 0), int(number) if number else 0)
         merger = max(built, key=kit_rank)[2]
         argv = [python(), str(merger), '--merge'] + [str(folder) for _, folder, _ in built] + ['--out-root', str(root)]
+        handed = run_with_handoff(root, getattr(args, 'run', None))
+        if handed is not None:
+            # The release review of 0.3.59: the merger is a brand's own DASHBOARD.py, and one from a kit before 0.3.59
+            # doesn't take --handoff. The plugin updates before the kits do, and a run file from 0.3.58 already holds a
+            # handoff, so the morning's merge stopped on that kit's usage text. Such a merger is run without it, and said.
+            try:
+                knows = "'--handoff'" in Path(merger).read_text(encoding='utf-8', errors='replace')
+            except OSError:
+                knows = False
+            if knows:
+                argv += ['--handoff', str(handed)]
+            else:
+                handoff_left_out = ("The run's go list isn't on All brands: every brand's kit here is from before Caiman "
+                                    '0.3.59, whose DASHBOARD.py puts it there. Update the kits with kit-sync ("Update all my '
+                                    'brands"), then build the dashboard again.')
         if args.today:
             argv += ['--today', args.today]
         elif getattr(args, 'built', False):
@@ -5917,8 +5998,20 @@ def cmd_dashboard(args):
                 earlier = [{'brand': item.get('brand'), 'day': str(item.get('today'))} for item in data.get('brands') or []
                            if isinstance(item, dict) and DAY_RE.match(str(item.get('today') or '')) and DAY_RE.match(last)
                            and str(item.get('today')) < last]
+            five = data.get('five_questions') if isinstance(data.get('five_questions'), dict) else {}
+            attach = [rel(root, Path(data['page']))]
+            for entry in results:      # each brand's own page: as built now, or its newest as built (--built)
+                if entry.get('status') != 'built':
+                    continue
+                page = entry.get('fallback') or (entry['dashboard_folder'] + '/Caiman Dashboard.html'
+                                                 if entry.get('dashboard_folder') else None)
+                if page and (root / page).is_file():
+                    attach.append(page)
             merged = {'status': 'merged', 'folder': rel(root, Path(data['folder'])),
                       'fallback': rel(root, Path(data['fallback'])), 'page': rel(root, Path(data['page'])),
+                      'classic': rel(root, Path(data['classic'])) if data.get('classic') else None,
+                      'reworked': not five.get('not_written') if five else False, 'go_lines': five.get('go_lines'),
+                      'run': handed.stem if handed is not None else None, 'attach': attach,
                       'brands': [item.get('brand') for item in data.get('brands') or []],
                       'note': one_line(data.get('member_message'), 600),
                       'publish_plan_command': 'python3 {} --project-root {} --publish-plan'.format(quoted(merger),
@@ -5942,13 +6035,22 @@ def cmd_dashboard(args):
     if others:
         message += ' Not in it: {}.'.format('; '.join('{} ({})'.format(entry['name'], entry['note'].rstrip('.'))
                                                       for entry in others))
+    if merged and handoff_left_out:
+        merged['handoff_left_out'] = handoff_left_out
+        if merged.get('status') == 'merged':
+            message += ' ' + handoff_left_out
     return {'schema': SCHEMA, 'command': 'dashboard', 'workspace': str(root), 'plugin_version': plugin,
             'status': 'built' if merged and merged['status'] == 'merged' else ('partial' if done else 'failed'),
             'brands': results, 'merged': merged, 'member_message': message,
-            'how_to_continue': ("Open the merged dashboard: publish it as one Claude Dashboard artifact with the publish "
-                                "plan (merged.publish_plan_command; the kit's CAIMAN DASHBOARD.md, \"Several brands\"), "
-                                'or give the member merged.fallback, the offline copy. For a brand that needs a kit '
-                                'update or failed, say so plainly and carry on with the others.')}
+            'how_to_continue': ("Give the member the merged dashboard's file first (Caiman 0.3.59): merged.fallback is All "
+                                "brands, in the reworked design when merged.reworked is true (the classic page when every "
+                                "brand's kit here is older), with the run's go list when merged.go_lines says so, and "
+                                "merged.attach lists it first and then each brand's own page: attach those files with the "
+                                'handoff. To open it in Claude as well, publish it as one Claude Dashboard artifact with '
+                                "the publish plan (merged.publish_plan_command; the kit's CAIMAN DASHBOARD.md, \"Several "
+                                'brands\"): what is published in Claude is still the classic page this release, without '
+                                'the go list. For a brand that needs a kit update or failed, say so plainly and carry on '
+                                'with the others.')}
 
 
 # ---------------------------------------------------------------- the command line
@@ -6062,6 +6164,9 @@ def build_parser():
     dashboard.add_argument('--built', action='store_true',
                            help="Build none: merge each brand's newest dashboard as it was built (after an Advertising "
                                 'Daily Check across the brands, whose own checks built them).')
+    dashboard.add_argument('--run', help="The run whose handoff (its combined go list, asks and done lines) goes on All "
+                                         "brands' reworked page (Caiman 0.3.59); default: the newest run with a handoff "
+                                         'from the last 36 hours.')
     handoff = common(commands.add_parser('handoff', help='A session hands off: write the one page of work in flight across the '
                                                          'brands (the open runs, what waits on the owner, the last rules said).'))
     if handoff is not None and not any('--session' in action.option_strings for action in handoff._actions):
