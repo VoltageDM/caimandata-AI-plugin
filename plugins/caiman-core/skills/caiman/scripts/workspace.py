@@ -3237,22 +3237,25 @@ def next_answer(root, path, data, command, extra=None, session=None, take_over_b
                                    'task.when_done, then run task.next (it names this run and this session).'))
     spacing = lane_spacing(data, entry, moment)
     if spacing:
-        # Caiman 0.3.59 (FLAGS P407, a brand's flag of Nov 25): the connector's safety-net limit (about 60 requests a minute
-        # a user) is shared by every lane; with 9 lanes reading at once a lane's first five reads and a later seven polls
-        # were all refused rate_limited. A brand handed out while others started this last minute waits its turn first
+        # Caiman 0.3.59 (FLAGS P407, a brand's flag of Nov 25): the connector's limit was about 60 requests a minute a user,
+        # shared by every lane; with 9 lanes reading at once a lane's first five reads and a later seven polls were all
+        # refused rate_limited. Since Nov 28, 2026 (ask 88) it is 60 a minute for each store and 240 for the login, so lanes
+        # share only the login's 240; the spacing stays, as Dustin asked. A brand handed out while others started this last
+        # minute waits its turn first
         answer['start_after_seconds'] = spacing['seconds']
         answer['how_to_continue'] = ('Wait {} seconds before this brand\'s first connector call: {} other {} started in '
-                                     'the last minute, and the connector\'s limit (about {} requests a minute) is shared '
-                                     'by every lane. A read refused rate_limited is asked again after its retry_after, '
-                                     'never counted as failed. Then: {}').format(
+                                     'the last minute. The connector allows each store {} requests a minute and the login {} '
+                                     'in all, so lanes reading together share the login\'s. A read refused rate_limited is '
+                                     'asked again after its retry_after, never counted as failed. Then: {}').format(
                                          spacing['seconds'], spacing['others'], 'lane' if spacing['others'] == 1 else 'lanes',
-                                         CONNECTOR_PER_MINUTE, answer['how_to_continue'])
+                                         CONNECTOR_PER_MINUTE, CONNECTOR_LOGIN_PER_MINUTE, answer['how_to_continue'])
     return answer
 
 
 LANE_SPACING_SECONDS = 12   # Caiman 0.3.59 (FLAGS P407): between the first reads of lanes started within a minute
 LANE_SPACING_MOST = 90
-CONNECTOR_PER_MINUTE = 60   # the connector's safety-net throttle, a user's requests a minute (laravel_throttle)
+CONNECTOR_PER_MINUTE = 60   # the connector's requests a minute for each store a login reads (ask 88, Nov 28, 2026)
+CONNECTOR_LOGIN_PER_MINUTE = 240    # and for the login in all, every lane together
 
 
 def lane_spacing(data, entry, moment):
