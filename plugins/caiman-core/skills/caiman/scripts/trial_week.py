@@ -1053,7 +1053,7 @@ def roomy_temp_folder(argv=None, need=256 * 1024 * 1024):
         pass
     argv = list(sys.argv[1:] if argv is None else argv)
     roots = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg in ('--project-root', '--workspace', '--root')]
-    places = [Path(root).expanduser() / '.caiman' / 'tmp' for root in roots[:1]]
+    places = [Path(root).expanduser().resolve() / '.caiman' / 'tmp' for root in roots[:1]]
     places += [Path(os.environ.get('SystemRoot') or 'C:/Windows') / 'Temp' if os.name == 'nt' else Path('/tmp'), Path('/var/tmp')]
     for place in places:
         try:

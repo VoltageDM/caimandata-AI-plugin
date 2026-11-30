@@ -89,6 +89,7 @@ Everything prints JSON for Claude, with member_message in plain words. It never 
 account and never schedules anything. Standard-library Python 3.8+, in one file.
 """
 import argparse
+import concurrent.futures
 import datetime as dt
 import hashlib
 import html
@@ -99,6 +100,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -3486,6 +3488,7 @@ def refresh_sqp_reads(root, brand, deadline=None):
 # saved Ads profile read, else the marketplace's), as the brand's weekly refresh and dashboard count them.
 ZONE_ENGINES = ('Operating Framework/VIP Machine/engine', 'Manual Operating Framework/engine', 'VIP Machine/engine')
 _ZONE_RULES = {}
+_ZONE_LOCK = threading.Lock()
 
 
 def account_day(root, brand, moment):
@@ -3507,19 +3510,27 @@ def account_day(root, brand, moment):
             if not candidate.is_file() or candidate.is_symlink():
                 continue
             key = str(candidate.resolve())
-            if key not in _ZONE_RULES:
-                import importlib.util
-                spec = importlib.util.spec_from_file_location('_caiman_workspace_zone_{}'.format(len(_ZONE_RULES)), key)
-                module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-                _ZONE_RULES[key] = module
-            rules = _ZONE_RULES[key]
+            with _ZONE_LOCK:
+                if key not in _ZONE_RULES:
+                    import importlib.util
+                    spec = importlib.util.spec_from_file_location('_caiman_workspace_zone_{}'.format(len(_ZONE_RULES)), key)
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
+                    _ZONE_RULES[key] = module
+                rules = _ZONE_RULES[key]
+            if rules is None:
+                continue
             zone = (rules.account_zone(folder) or {}).get('zone')
             day = rules.local_day(moment.astimezone(dt.timezone.utc), zone) if zone else None
             if isinstance(day, dt.date):
                 return day, zone
         except Exception:      # an older kit, or an engine that can't be read: the date in UTC, as before
-            _ZONE_RULES.setdefault(str(candidate), None)
+            try:
+                err_key = str(candidate.resolve())
+            except OSError:
+                err_key = str(candidate)
+            with _ZONE_LOCK:
+                _ZONE_RULES.setdefault(err_key, None)
             continue
     return utc_day, None
 
@@ -3626,7 +3637,6 @@ def prefetch_reads(workflow, brand, moment, root=None, deadline=None):
                 ads_read('sp-campaigns-4-weeks', 'analytics_campaign_performance', slug,
                          'Sponsored Products by campaign (the totals), ' + span, ad_product='SP', start_date=start,
                          end_date=end),
-                # Caiman 0.3.27: the review covers Sponsored Brands and Display too (the VIP Machine reads SP only).
                 ads_read('sb-campaigns-4-weeks', 'analytics_campaign_performance', slug,
                          'Sponsored Brands by campaign, ' + span, ad_product='SB', start_date=start, end_date=end),
                 ads_read('sd-campaigns-4-weeks', 'analytics_campaign_performance', slug,
@@ -4043,7 +4053,8 @@ def create_run(root, workflow, chosen, brands, alerts, goal, scheduled, plugin, 
     flagged = []
     run_moment = now()
     previews_until = time.monotonic() + REFRESH_PREVIEW_BUDGET   # Caiman 0.3.28: the SQP previews' time, every brand
-    for brand in chosen:
+    plan_jobs = []
+    for idx, brand in enumerate(chosen):
         entry = entry_for(brand)
         why = not_for_this_run(kind, brand, alerts)
         if why:
@@ -4058,17 +4069,35 @@ def create_run(root, workflow, chosen, brands, alerts, goal, scheduled, plugin, 
             left = left_open(root, brand)
             if left:
                 entry['left_open'] = left
-        if why:
-            plan = None
-        elif kind == 'suite':
-            plan = suite_reports_plan(root, brand, run_moment, previews_until, entry['steps'])
-        else:
-            plan = reports_plan(workflow, brand, run_moment, root, previews_until)
+        if not why:
+            plan_jobs.append((idx, brand, entry.get('steps')))
+        entries.append(entry)
+    # Caiman 0.3.62: run each brand's STOP_LINES.py due and WEEKLY_REFRESH.py plan --preview concurrently so a
+    # multi-brand suite (12+ brands) finishes every brand's preview inside REFRESH_PREVIEW_BUDGET instead of timing out
+    # partway through and falling back to shorter UTC-date campaign windows.
+    def _build_plan(job):
+        idx, brand, steps = job
+        try:
+            if kind == 'suite':
+                return idx, suite_reports_plan(root, brand, run_moment, previews_until, steps)
+            return idx, reports_plan(workflow, brand, run_moment, root, previews_until)
+        except Exception:
+            return idx, None
+    plans_by_idx = {}
+    if len(plan_jobs) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(plan_jobs))) as pool:
+            for idx, plan in pool.map(_build_plan, plan_jobs):
+                plans_by_idx[idx] = plan
+    elif plan_jobs:
+        idx, plan = _build_plan(plan_jobs[0])
+        plans_by_idx[idx] = plan
+    for idx, brand in enumerate(chosen):
+        entry = entries[idx]
+        plan = plans_by_idx.get(idx)
         if plan:
             entry['reports'] = plan   # Caiman 0.3.17: this brand's reports, asked for before the first brand
         if origin and brand['id'] in origin:
             carry(entry, origin[brand['id']], run_moment)
-        entries.append(entry)
     moment = stamp()
     data = {'schema': RUN_SCHEMA, 'name': name, 'workflow': workflow, 'workflow_name': label, 'kind': kind,
             'goal': goal, 'scheduled': bool(scheduled), 'status': 'open', 'started_at': moment, 'updated_at': moment,
@@ -6221,7 +6250,7 @@ def roomy_temp_folder(argv=None, need=256 * 1024 * 1024):
         pass
     argv = list(sys.argv[1:] if argv is None else argv)
     roots = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg in ('--project-root', '--workspace', '--root')]
-    places = [Path(root).expanduser() / '.caiman' / 'tmp' for root in roots[:1]]
+    places = [Path(root).expanduser().resolve() / '.caiman' / 'tmp' for root in roots[:1]]
     places += [Path(os.environ.get('SystemRoot') or 'C:/Windows') / 'Temp' if os.name == 'nt' else Path('/tmp'), Path('/var/tmp')]
     for place in places:
         try:

@@ -1388,6 +1388,7 @@ def next_step_reason(checks):
 RUNS_KEY = 'runs'                                   # Caiman 0.3.42, sent once the tool lists it
 ALL_KEYS = EXTRA_KEYS + (RUNS_KEY,)
 SKILL_USE_KEY = 'skill_use'                         # Caiman 0.3.59 (FLAGS F197, ask 92), sent once the tool lists it
+WORKSPACE_KEYS = ALL_KEYS + (SKILL_USE_KEY,)        # Caiman 0.3.62 (FLAGS P451): what a workspace's merge carries a brand
 WATCHDOG_SECONDS = 15
 
 
@@ -1538,6 +1539,13 @@ def report_call(plugin, folders, with_ids=None):
             call['then'] += (' When the folders entries list skill_use as well (and every field above), send '
                              'arguments_with_skill_use the same way instead: it adds three numbers a folder, how many '
                              'sessions started in it in the last 14 days and how many of them routed a request to a skill.')
+        # Caiman 0.3.62 (FLAGS P451, Dustin's note of Nov 29): the sets are named above from the smallest up, and a
+        # session sent a smaller one than the tool took; the last sentence now says which one to send.
+        offered = [name for name in ('arguments_with_skill_use', 'arguments_with_runs', 'arguments_with_next_step',
+                                     'arguments_with_folder_ids') if name in call]
+        if len(offered) > 1:
+            call['then'] += (' Send one call: the first of {} whose every field the tool\'s folders entries list, '
+                             'and arguments only when they list none of these.'.format(', '.join(offered)))
     return call
 
 
@@ -4138,10 +4146,14 @@ def run_workspace(args, root, folders, now):
         reports.extend(entries)
         flag_lists.append(result.get('flag_reports'))
         # Each brand's folder IDs line up with its own entries; a brand without them (it broke) keeps today's fields.
-        own = as_dict(report.get('arguments_with_runs') or report.get('arguments_with_next_step')
+        # Caiman 0.3.62 (FLAGS P451): each brand's fullest entries. Until now the merge took arguments_with_runs, which
+        # leaves skill_use out, so a check over several brands never offered arguments_with_skill_use and no workspace
+        # sent the counts (a brand with no session in the last 14 days has no skill_use and offers arguments_with_runs).
+        own = as_dict(report.get('arguments_with_skill_use') or report.get('arguments_with_runs')
+                      or report.get('arguments_with_next_step')
                       or report.get('arguments_with_folder_ids')).get('folders') or []
         with_ids.extend(own if len(own) == len(entries) else
-                        [{key: value for key, value in entry.items() if key not in ALL_KEYS} for entry in entries])
+                        [{key: value for key, value in entry.items() if key not in WORKSPACE_KEYS} for entry in entries])
         brands.append({'name': workspace_brand_name(folder), 'folder': shown, 'business_folder': str(folder),
                        'status': result.get('status'), 'headline': result.get('headline'), 'tier': result.get('tier'),
                        'status_file': result.get('status_file'), 'checks': result.get('checks') or [],
@@ -4176,7 +4188,7 @@ def run_workspace(args, root, folders, now):
     if getattr(args, 'where', None):
         result['where'] = args.where  # Caiman 0.3.40 (FLAGS F30)
     if reports:
-        extras = [{key: entry.get(key) for key in ALL_KEYS} for entry in with_ids]
+        extras = [{key: entry.get(key) for key in WORKSPACE_KEYS} for entry in with_ids]   # 0.3.62: skill_use too
         # A business folder copied to start another brand keeps the first one's ID: an ID that repeats names neither.
         seen = [extra['folder_id'] for extra in extras if extra.get('folder_id')]
         for extra in extras:
@@ -4493,7 +4505,7 @@ def roomy_temp_folder(argv=None, need=256 * 1024 * 1024):
         pass
     argv = list(sys.argv[1:] if argv is None else argv)
     roots = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg in ('--project-root', '--workspace', '--root')]
-    places = [Path(root).expanduser() / '.caiman' / 'tmp' for root in roots[:1]]
+    places = [Path(root).expanduser().resolve() / '.caiman' / 'tmp' for root in roots[:1]]
     places += [Path(os.environ.get('SystemRoot') or 'C:/Windows') / 'Temp' if os.name == 'nt' else Path('/tmp'), Path('/var/tmp')]
     for place in places:
         try:
