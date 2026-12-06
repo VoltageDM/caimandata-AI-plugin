@@ -126,8 +126,40 @@ def machine_folder(root):
         return nested, NESTED_MACHINE_DIR
     return usual, MACHINE_DIR
 RATINGS_SOURCE = 'product_ratings_current'
+REVIEWS_SOURCE = 'reviews_by_asin_current'
+OPTIONAL_RATING_SOURCES = (RATINGS_SOURCE, REVIEWS_SOURCE)
 RATINGS_COMMAND = 'record-ratings'
 RATINGS_MAX_DAYS = 30
+_RATING_OPT_OUT_RE = re.compile(
+    r'(?:star\s+ratings?|product\s+ratings?|product_ratings_current|reviews?_by_asin(?:_current)?|'
+    r'review\s+(?:counts?|snapshots?|ratings?|stars?)|customer\s+reviews?|\bratings?\b).{0,60}'
+    r'(?:skip|opt[- ]?out|don\'t\s+(?:pull|collect|check|refresh|track)|do\s+not\s+(?:pull|collect|check|refresh|track)|'
+    r'disable|optional|ignore|not\s+needed|not\s+required|\boff\b|\bnone\b)'
+    r'|(?:skip|opt[- ]?out|don\'t\s+(?:pull|collect|check|refresh|track)|do\s+not\s+(?:pull|collect|check|refresh|track)|'
+    r'disable|ignore|no)\s+(?:star\s+ratings?|product\s+ratings?|product_ratings_current|reviews?_by_asin(?:_current)?|'
+    r'ratings?\s+check|review\s+(?:counts?|snapshots?|ratings?|stars?))',
+    re.I,
+)
+_RATING_OPT_OUT_NEG = re.compile(r'\b(?:do\s+not|don\'t|never)\s+(?:skip|ignore|opt[- ]?out|disable)\b', re.I)
+
+
+def ratings_opted_out(root):
+    """Caiman 0.4.1 (FLAGS F219): True when CLIENT_RULES.md explicitly opts out of star ratings / review snapshots."""
+    try:
+        path = Path(root) / 'CLIENT_RULES.md'
+        if path.is_file() and not path.is_symlink() and path.stat().st_size <= 2 * 1024 * 1024:
+            text = path.read_text(encoding='utf-8', errors='replace')
+            text = re.sub(r'<!--\s*caiman:start\s*-->.*?<!--\s*caiman:end\s*-->', '', text, flags=re.S | re.I)
+            text = re.sub(r'<!--\s*CAIMAN\s+RULES\s+START.*?-->.*?<!--\s*CAIMAN\s+RULES\s+END\s*-->', '', text, flags=re.S | re.I)
+            for line in text.splitlines():
+                s = line.strip()
+                if not s or s.startswith('#'):
+                    continue
+                if _RATING_OPT_OUT_RE.search(s) and not _RATING_OPT_OUT_NEG.search(s):
+                    return True
+    except OSError:
+        pass
+    return False
 KIT_SYNC_SECONDS = 60
 PREFLIGHT_SECONDS = 90
 PREFLIGHT_MAX_SECONDS = 300     # Caiman 0.3.44 (FLAGS P202): plus a minute per GB in the VIP Machine's feeders/inbox, to this
@@ -2966,7 +2998,7 @@ def ratings_source_known(machine, readings):
         return True
     config = as_dict(read_json(machine / 'config' / 'brand.json'))
     for item in as_dict(config.get('lineage')).get('required_sources') or []:
-        if as_dict(item).get('source_key') == RATINGS_SOURCE:
+        if as_dict(item).get('source_key') in OPTIONAL_RATING_SOURCES:
             return True
     for folder, pattern in (('engine', '*.py'), ('engine', '*.json'), ('config', '*.json')):
         for path in sorted((machine / folder).glob(pattern)):
@@ -2974,7 +3006,7 @@ def ratings_source_known(machine, readings):
                 text = path.read_text(encoding='utf-8', errors='replace')
             except OSError:
                 continue
-            if RATINGS_SOURCE in text or RATINGS_COMMAND in text:
+            if any(src in text for src in OPTIONAL_RATING_SOURCES) or RATINGS_COMMAND in text:
                 return True
     return False
 
@@ -3286,14 +3318,19 @@ def check_vip(root, now, zone=None):
         if collected is not None and all(collected != when for when, _ in readings):
             readings = sorted(readings + [(collected, text_value(engine_view.get('manifest_id')) or
                                            'weekly-preflight')], reverse=True)
-    if not isinstance(engine_view, dict) and not ratings_source_known(machine, readings):
-        machine_check['details']['ratings'] = 'not checked: this VIP Machine has no {} source'.format(RATINGS_SOURCE)
-        return [machine_check]
+    # Caiman 0.4.1 (FLAGS F219): strip optional star-rating / review sources from VIP Machine refresh attention BEFORE
+    # the early return so older machines with reviews_by_asin_current never stay flagged as needing attention.
+    opted_out = ratings_opted_out(root)
     due_keys = [key for key in as_dict(data).get('refresh_source_keys') or [] if isinstance(key, str)]
+    rating_due = [key for key in due_keys if key in OPTIONAL_RATING_SOURCES]
     engine_due = RATINGS_SOURCE in due_keys
-    if engine_due and machine_check['status'] == ATTENTION and machine_check['details'].get('refresh_source_keys'):
-        others = [key for key in due_keys if key != RATINGS_SOURCE]   # the ratings check below reports this one
+    if rating_due and machine_check['status'] == ATTENTION and machine_check['details'].get('refresh_source_keys'):
+        others = [key for key in due_keys if key not in OPTIONAL_RATING_SOURCES]
         machine_check['details']['refresh_source_keys'] = others
+        if isinstance(machine_check['details'].get('refresh_required'), list):
+            machine_check['details']['refresh_required'] = [
+                msg for msg in machine_check['details']['refresh_required']
+                if not any(src in str(msg) for src in OPTIONAL_RATING_SOURCES)]
         if others:
             count = len(others)
             machine_check['member_line'], machine_check['short'], in_headline = refresh_words(root, count)
@@ -3304,15 +3341,25 @@ def check_vip(root, now, zone=None):
                 machine_check['details'].pop('headline', None)
             machine_check['next_step'] = machine_check['next_step'].replace(', '.join(due_keys), ', '.join(others))
         else:
+            ok_msg = ("The VIP Machine's reports are current." if opted_out
+                      else "The VIP Machine's reports are current, apart from star ratings.")
             machine_check = make_check(
-                'vip_machine', label, OK, "The VIP Machine's reports are current, apart from star ratings.",
-                details=dict(machine_check['details'], note='only the star ratings are due'))
+                'vip_machine', label, OK, ok_msg,
+                details=dict(machine_check['details'],
+                             note='star ratings skipped by CLIENT_RULES.md' if opted_out else 'only the star ratings are due'))
+    if not isinstance(engine_view, dict) and not ratings_source_known(machine, readings):
+        machine_check['details']['ratings'] = 'not checked: this VIP Machine has no {} source'.format(RATINGS_SOURCE)
+        return [machine_check]
     details = {'source_key': RATINGS_SOURCE, 'readings': len(readings)}
     newest = readings[0][0] if readings else None
     if newest is not None:
         age = (now - newest).total_seconds() / 86400.0
         details.update(newest_collected_at=newest.isoformat().replace('+00:00', 'Z'), newest_manifest=readings[0][1],
                        age_days=round(max(age, 0.0), 1), due_in_vip_machine=engine_due)
+    if opted_out:
+        return [machine_check, make_check('ratings', 'Star ratings', OK,
+                                          'Star ratings and review snapshots are skipped by CLIENT_RULES.md.',
+                                          details=dict(details, opted_out=True))]
     if newest is not None and age <= RATINGS_MAX_DAYS and not engine_due:
         return [machine_check, make_check('ratings', 'Star ratings', OK,
                                           'Star ratings were last recorded {}.'.format(days_ago(newest, now, zone)),
@@ -4112,9 +4159,73 @@ def workspace_brand_name(folder):
     return folder.name
 
 
+def _workspace_left_out(root, folders):
+    """Caiman 0.4.1 (FLAGS P495): filter out folders named in CAIMAN WORKSPACE.json's `leave_out` list or in a
+    "Brands left out:" rule line of WORKSPACE RULES.md so excluded brands never pollute the setup-check headline."""
+    root = Path(root)
+    explicit = set()
+    ws_data = as_dict(read_json(root / 'CAIMAN WORKSPACE.json'))
+    if isinstance(ws_data.get('leave_out'), list):
+        for item in ws_data['leave_out']:
+            tok = re.sub(r'[^a-z0-9]+', '', str(item or '').lower())
+            if tok:
+                explicit.add(tok)
+    rules_lines = []
+    rules_path = root / WORKSPACE_RULES_FILE
+    if rules_path.is_file():
+        try:
+            text = rules_path.read_text(encoding='utf-8')
+        except OSError:
+            text = ''
+        for line in text.splitlines():
+            m = re.match(r'^\s*[-*]\s*(?:\*\*)?Brands\s+left\s+out\s*:(?:\*\*)?\s*(.+)$', line, re.IGNORECASE)
+            if m:
+                rules_lines.append(m.group(1).strip())
+    if not explicit and not rules_lines:
+        return list(folders), []
+    rule_names = set()
+    for line in rules_lines:
+        head = re.split(
+            r'(?:,\s*|\s*;\s*|\s+)(?:so\s+|but\s+keep\b|keep\b|include\b|stay\s+in\b)|:\s*leave\b'
+            r'|\(\s*[A-Za-z][A-Za-z .\'-]{0,30},\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}\b'
+            r'|\(\s*20\d{2}-\d{2}-\d{2}\b',
+            line, maxsplit=1, flags=re.IGNORECASE)[0]
+        for part in re.split(r'[,;()\n/]+|\s+(?:and|or)\s+', head, flags=re.IGNORECASE):
+            cleaned = part.strip(' "\'.-:')
+            if not cleaned:
+                continue
+            cleaned = re.sub(
+                r"^(?:leave\s+out|exclude|skip|drop|ignore|we\s+no\s+longer\s+need\s+to\s+worry\s+about|"
+                r"don'?t\s+worry\s+about|do\s+not\s+worry\s+about)\s+",
+                '', cleaned, flags=re.IGNORECASE).strip(' "\'.-:')
+            tok = re.sub(r'[^a-z0-9]+', '', cleaned.lower())
+            if tok:
+                rule_names.add(tok)
+    kept, excluded = [], []
+    for folder in folders:
+        bname = workspace_brand_name(folder)
+        try:
+            rel_s = folder.relative_to(root).as_posix()
+        except ValueError:
+            rel_s = str(folder)
+        parts = [p for p in Path(rel_s).parts if p not in ('.', '')]
+        top_part = parts[0] if parts else ''
+        top_stripped = re.sub(r'^[a-z0-9]+[-_]', '', top_part) if '-' in top_part or '_' in top_part else top_part
+        cands = [bname, rel_s, folder.name, top_part, top_stripped]
+        norm_cands = [re.sub(r'[^a-z0-9]+', '', str(c or '').lower()) for c in cands if c]
+        hit = any(tok in explicit or tok in rule_names for tok in norm_cands if tok)
+        if hit:
+            label = bname if bname.lower() != 'caiman-business' else (top_part or bname)
+            excluded.append(label)
+        else:
+            kept.append(folder)
+    return kept, excluded
+
+
 def run_workspace(args, root, folders, now):
     """The check for each brand in its own business folder (each saves its own CAIMAN STATUS.md), and one answer
     and one CAIMAN STATUS.md for the workspace folder."""
+    folders, left_out_names = _workspace_left_out(root, folders)
     brands, reports, with_ids, flag_lists = [], [], [], []
     # Skills named like the kits' that load from outside the business folders are the session's, not one brand's:
     # checked once here, and recorded in each brand's .caiman/setup-check.json.
@@ -4177,6 +4288,7 @@ def run_workspace(args, root, folders, now):
             line += ' Also: {}.'.format(outside['short'])
     result = {'status': status, 'headline': line, 'checked_at': now.isoformat(), 'workspace': str(root),
               'workspace_mode': True, 'business_folder': None, 'tier': None, 'brands': brands,
+              **({'left_out': left_out_names} if left_out_names else {}),
               **({'report_puller': report_puller_for(root)} if report_puller_for(root) else {}),
               'checks': [{key: outside[key] for key in ('id', 'label', 'status', 'member_line', 'member_next', 'next_step',
                                                         'details')}] if outside else [],

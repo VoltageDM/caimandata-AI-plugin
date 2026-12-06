@@ -1186,6 +1186,95 @@ def brand_hits(items, raw):
             or (key == name_key(Path(item['folder']).name) and key not in shared)]
 
 
+def _parse_left_out_rule_names(rules_lines):
+    """Extract normalized brand/folder names from 'Brands left out:' rule lines without matching keep/include clauses
+    or partial words inside multi-word brand names (Caiman 0.4.1, FLAGS P495)."""
+    names_set = set()
+    for line in rules_lines or []:
+        text = str(line or '').strip()
+        if not text:
+            continue
+        # Stop before trailing keep/include clauses, explanations, or attribution tags like (Owner, Nov 28, 2026).
+        text = re.split(
+            r'(?:,\s*|\s*;\s*|\s+)(?:so\s+|but\s+keep\b|keep\b|include\b|stay\s+in\b)|:\s*leave\b'
+            r'|\(\s*[A-Za-z][A-Za-z .\'-]{0,30},\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}\b'
+            r'|\(\s*20\d{2}-\d{2}-\d{2}\b',
+            text, maxsplit=1, flags=re.IGNORECASE)[0]
+        for part in re.split(r'[,;()\n/]+|\s+(?:and|or)\s+', text, flags=re.IGNORECASE):
+            cleaned = part.strip(' "\'.-:')
+            if not cleaned:
+                continue
+            cleaned = re.sub(
+                r"^(?:leave\s+out|exclude|skip|drop|ignore|we\s+no\s+longer\s+need\s+to\s+worry\s+about|"
+                r"don'?t\s+worry\s+about|do\s+not\s+worry\s+about)\s+",
+                '', cleaned, flags=re.IGNORECASE).strip(' "\'.-:')
+            key = name_key(cleaned)
+            if key:
+                names_set.add(key)
+    return names_set
+
+
+def left_out_spec(root):
+    """Caiman 0.4.1 (FLAGS P495): brands excluded from workspace runs, plans, status and setup checks. Reads both
+    CAIMAN WORKSPACE.json's optional `leave_out` list (names, IDs, folders or slugs) and any "Brands left out:" rule
+    line in WORKSPACE RULES.md (e.g. "- **Brands left out:** Brand A, Brand B (Owner, Nov 28, 2026)")."""
+    root = Path(root)
+    explicit = set()
+    saved = as_dict(read_json(root / WORKSPACE_FILE))
+    raw_list = saved.get('leave_out') if isinstance(saved, dict) else None
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            key = name_key(item)
+            if key:
+                explicit.add(key)
+    rules_lines = []
+    rules_path = root / 'WORKSPACE RULES.md'
+    text = read_text(rules_path) if rules_path.is_file() else ''
+    for line in (text or '').splitlines():
+        m = re.match(r'^\s*[-*]\s*(?:\*\*)?Brands\s+left\s+out\s*:(?:\*\*)?\s*(.+)$', line, re.IGNORECASE)
+        if m:
+            rules_lines.append(m.group(1).strip())
+    return explicit, _parse_left_out_rule_names(rules_lines)
+
+
+def is_brand_left_out(brand, explicit, rule_names):
+    """True when brand matches an entry in explicit (`leave_out`) or a parsed name in "Brands left out:" rules."""
+    if not explicit and not rule_names:
+        return False
+    tokens = [name_key(brand.get(k)) for k in ('id', 'name', 'slug', 'folder')]
+    folder_val = text_value(brand.get('folder'))
+    if folder_val:
+        parts = [p for p in Path(folder_val).parts if p not in ('.', '')]
+        if parts:
+            tokens.append(name_key(parts[0]))
+            tokens.append(name_key(parts[-1]))
+            if '-' in parts[0] or '_' in parts[0]:
+                stripped = re.sub(r'^[a-z0-9]+[-_]', '', parts[0], flags=re.IGNORECASE)
+                if stripped:
+                    tokens.append(name_key(stripped))
+    tokens = [t for t in tokens if t]
+    if any(t in explicit for t in tokens):
+        return True
+    if rule_names:
+        if any(t in rule_names for t in tokens):
+            return True
+    return False
+
+
+def split_left_out(root, brands):
+    """(kept, excluded): split brands using left_out_spec(root)."""
+    explicit, rule_names = left_out_spec(root)
+    if not explicit and not rule_names:
+        return list(brands), []
+    kept, excluded = [], []
+    for brand in brands:
+        if is_brand_left_out(brand, explicit, rule_names):
+            excluded.append(brand)
+        else:
+            kept.append(brand)
+    return kept, excluded
+
+
 def pick_brands(brands, wanted):
     """The brands a --brands list names (ID, name, folder or connector slug, any case), in workspace order."""
     if not wanted:
@@ -1353,6 +1442,8 @@ def cmd_init(args):
                                                          and item.get('folder') not in previous],
             'alerts': alerts, 'skipped': skipped,
             'routines': (saved or {}).get('routines') if isinstance((saved or {}).get('routines'), dict) else {}}
+    if isinstance((saved or {}).get('leave_out'), list):
+        data['leave_out'] = list(saved['leave_out'])
     claude_path = root / CLAUDE_FILE
     existing = None
     if claude_path.exists() or claude_path.is_symlink():
@@ -1566,8 +1657,19 @@ def cmd_status(args):
     plugin = plugin_version(args.plugin_version)
     brands, skipped, alerts, saved = current_brands(root, plugin)
     scope_alerts = brand_scope_alerts(brands)
-    brands = pick_brands(brands, args.brands)
-    rows = [brand_status(root, brand, plugin, args.quick) for brand in brands]
+    excluded = []
+    if args.brands:
+        brands = pick_brands(brands, args.brands)
+    else:
+        brands, excluded = split_left_out(root, brands)
+    limit = getattr(args, 'max_seconds', None)
+    deadline = time.monotonic() + max(0.0, float(limit)) if limit is not None else None
+    rows, not_checked = [], []
+    for brand in brands:
+        if deadline is not None and time.monotonic() >= deadline:
+            not_checked.append(brand['name'])
+            continue
+        rows.append(brand_status(root, brand, plugin, args.quick))
     by_id = {brand['id']: brand for brand in brands}
     for alert in alerts + scope_alerts:
         for row in rows:
@@ -1576,9 +1678,18 @@ def cmd_status(args):
     flagged = [row for row in rows if row['alerts']]
     message = ('{}: {}.'.format(plural(len(rows), 'brand'), "nothing needs attention" if not flagged else
                                 '; '.join('{}: {}'.format(row['name'], ', '.join(row['alerts'][:3])) for row in flagged)))
-    return {'schema': SCHEMA, 'command': 'status', 'workspace': str(root), 'plugin_version': plugin, 'brands': rows,
-            'alerts': alerts, 'table_markdown': status_table(rows), 'member_message': message,
-            'workspace_file': WORKSPACE_FILE if saved else None}
+    if not_checked:
+        message += ' Stopped at --max-seconds before checking {} ({}); pass --quick or --brands to finish.'.format(
+            plural(len(not_checked), 'brand'), ', '.join(not_checked[:6]) + (' ...' if len(not_checked) > 6 else ''))
+    out = {'schema': SCHEMA, 'command': 'status', 'workspace': str(root), 'plugin_version': plugin, 'brands': rows,
+           'alerts': alerts, 'table_markdown': status_table(rows), 'member_message': message,
+           'workspace_file': WORKSPACE_FILE if saved else None}
+    if excluded:
+        out['left_out'] = [b['name'] for b in excluded]
+    if not_checked:
+        out['timed_out'] = True
+        out['not_checked'] = not_checked
+    return out
 
 
 # ---------------------------------------------------------------- plan
@@ -1730,7 +1841,11 @@ def cmd_plan(args):
     root = workspace_root(args.workspace)
     plugin = plugin_version(args.plugin_version)
     brands, skipped, alerts, saved = current_brands(root, plugin)
-    picked = pick_brands(brands, args.brands)
+    if args.brands:
+        picked = pick_brands(brands, args.brands)
+        _excluded_plan = []
+    else:
+        picked, _excluded_plan = split_left_out(root, brands)
     scope_alerts = [alert for alert in brand_scope_alerts(brands) if alert['brands'][0] in {b['id'] for b in picked}]
     brands = picked
     order = {brand['id']: index for index, brand in enumerate(brands)}
@@ -1832,7 +1947,7 @@ def cmd_plan(args):
     # Caiman 0.3.34: Caiman's own unfinished work (a run that stopped partway, brands a run was finished without) comes
     # right after kit updates, to carry on without asking; a run another session is still working through is left to it.
     elsewhere = []
-    unfinished = unfinished_steps(root, {brand['folder'] for brand in brands} if args.brands else None,
+    unfinished = unfinished_steps(root, {brand['folder'] for brand in brands} if (args.brands or _excluded_plan) else None,
                                   text_value(getattr(args, 'session', None)), elsewhere)
     steps[0:0] = unfinished
     if older:
@@ -2815,6 +2930,11 @@ def brand_week(root, brand, moment):
     folder = brand_folder(root, brand)
     program = guide_folder(folder) / 'WEEKLY_REFRESH.py'
     look = None
+    # Caiman 0.4.1 (FLAGS P472): anchor the week lookup to the brand's/workspace's calendar day so a Friday evening run
+    # in US time (already Saturday UTC) never pulls next Monday's VIP week close into Friday's suite.
+    acct_day = account_day(root, brand, moment)[0]
+    ref_day = min(moment.date(), acct_day) if acct_day else moment.date()
+    week_moment = dt.datetime(ref_day.year, ref_day.month, ref_day.day, 12, tzinfo=dt.timezone.utc)
     try:
         if program.is_file() and not program.is_symlink():
             key = str(program.resolve())
@@ -2830,12 +2950,12 @@ def brand_week(root, brand, moment):
                     sys.dont_write_bytecode = quiet
                 _WEEK_LOOKS[key] = getattr(module, 'weekly_close_due', None)
             if _WEEK_LOOKS[key]:
-                look = _WEEK_LOOKS[key](folder, moment)
+                look = _WEEK_LOOKS[key](folder, week_moment)
     except Exception:          # an older kit, or one that can't be read: the VIP Machine's log, below
         look = None
     if isinstance(look, dict) and look.get('status'):
         return look
-    start, end = machine_window(moment)
+    start, end = machine_window(week_moment)
     week = {'start': start, 'end': end}
     rel_machine = brand.get('vip_machine_folder') or MACHINE_DIR
     closed = None
@@ -2861,9 +2981,11 @@ def brand_week(root, brand, moment):
             hit = last + dt.timedelta(days=14) <= when.astimezone(dt.timezone.utc).date() < last + dt.timedelta(days=21)
         if hit:
             closed = when
+    fallback_due = (dt.date.fromisoformat(end) + dt.timedelta(days=16)).isoformat()
     if closed:
-        return {'status': 'closed', 'week': week, 'words': 'The VIP week of {} to {} is closed.'.format(start, end)}
-    return {'status': 'due', 'week': week, 'words': (
+        return {'status': 'closed', 'week': week, 'due_on': fallback_due,
+                'words': 'The VIP week of {} to {} is closed.'.format(start, end)}
+    return {'status': 'due', 'week': week, 'due_on': fallback_due, 'words': (
         "The VIP week of {} to {} isn't closed yet (this brand's kit is older than Caiman 0.3.57, so how far its refresh "
         'has got is read in its own folder).'.format(start, end))}
 
@@ -2924,7 +3046,8 @@ def suite_steps(root, brand, moment):
         return steps
     when = 'today, Monday' if today == monday else 'since Monday, {} {}'.format(MONTHS[monday.month - 1], monday.day)
     week = brand_week(root, brand, moment)
-    if week and week.get('status') != 'closed':
+    due_on = str(week.get('due_on') or '') if isinstance(week, dict) else ''
+    if week and week.get('status') != 'closed' and (not due_on or due_on <= today.isoformat()):
         steps.append({'step': 'weekly-close', 'workflow': 'vip-weekly-loop', 'name': "The VIP week's close",
                       'why': week.get('words') or 'The VIP week is due for its close.', 'week': week.get('week'),
                       'week_status': week.get('status')})
@@ -3399,7 +3522,8 @@ def daily_check_reads(root, brand, moment, deadline=None, more=None):
     if due:
         day, source = dt.date.fromisoformat(due['date']), DUE_DATE_WORDS
     else:
-        day, source = moment.astimezone(dt.timezone.utc).date(), UTC_DATE_WORDS
+        day, zone = account_day(root, brand, moment)
+        source = 'account zone ' + zone if zone else UTC_DATE_WORDS
     last = day - dt.timedelta(days=1)
     first = last - dt.timedelta(days=7)
     reads = []
@@ -3497,6 +3621,14 @@ def account_day(root, brand, moment):
     can't say, as before 0.3.46."""
     utc_day = moment.astimezone(dt.timezone.utc).date()
     if root is None:
+        mkt = str(brand.get('marketplace') or '').strip().upper()
+        if mkt in ('US', 'CA', 'MX', 'ATVPDKIKX0DER', 'A2EUQ1WTGCTBG2', 'A1AM78C64UM0Y8'):
+            tz_name = 'America/Los_Angeles'
+            try:
+                from zoneinfo import ZoneInfo
+                return moment.astimezone(ZoneInfo(tz_name)).date(), tz_name
+            except Exception:
+                return (moment.astimezone(dt.timezone.utc) - dt.timedelta(hours=8)).date(), tz_name
         return utc_day, None
     folder = brand_folder(root, brand)
     places = []
@@ -3532,13 +3664,28 @@ def account_day(root, brand, moment):
             with _ZONE_LOCK:
                 _ZONE_RULES.setdefault(err_key, None)
             continue
+    # Caiman 0.4.1 (FLAGS P496): fall back to marketplace zone (US/CA -> America/Los_Angeles) when change_results.py
+    # is absent or unreadable so prefetch never jumps ahead to tomorrow UTC in the evening.
+    mkt = str(brand.get('marketplace') or '').strip().upper()
+    if mkt in ('US', 'CA', 'MX', 'ATVPDKIKX0DER', 'A2EUQ1WTGCTBG2', 'A1AM78C64UM0Y8'):
+        tz_name = 'America/Los_Angeles'
+        try:
+            from zoneinfo import ZoneInfo
+            return moment.astimezone(ZoneInfo(tz_name)).date(), tz_name
+        except Exception:
+            return (moment.astimezone(dt.timezone.utc) - dt.timedelta(hours=8)).date(), tz_name
     return utc_day, None
 
 
 def weeks_ending(moment, days_back):
-    """Four whole Sunday-Saturday weeks (UTC dates) ending on the latest Saturday on or before the day days_back days
-    before this moment: (first day, last day) as ISO dates."""
-    cutoff = moment.astimezone(dt.timezone.utc).date() - dt.timedelta(days=days_back)
+    """Four whole Sunday-Saturday weeks ending on the latest Saturday on or before the day days_back days before this
+    moment: (first day, last day) as ISO dates. Caiman 0.4.1 (FLAGS P472): uses the local date when moment carries a
+    non-UTC offset so Friday evening US runs never roll early into Saturday UTC."""
+    if getattr(moment, 'tzinfo', None) is not None and moment.utcoffset() not in (None, dt.timedelta(0)):
+        ref_day = moment.date()
+    else:
+        ref_day = moment.astimezone(dt.timezone.utc).date() if getattr(moment, 'tzinfo', None) is not None else moment.date()
+    cutoff = ref_day - dt.timedelta(days=days_back)
     end = cutoff - dt.timedelta(days=(cutoff.weekday() - 5) % 7)
     return (end - dt.timedelta(days=27)).isoformat(), end.isoformat()
 
@@ -3992,7 +4139,12 @@ def cmd_run_start(args):
         raise WorkspaceError(deeper_words(root, deeper) if deeper else (
             "There are no Caiman business folders in {} (Claude looked several levels down), so there's nothing to "
             'run.'.format(root)))
-    chosen = pick_brands(brands, args.brands)
+    excluded = []
+    if args.brands:
+        chosen = pick_brands(brands, args.brands)
+    else:
+        chosen, excluded = split_left_out(root, brands)
+    chosen_id_set = {brand['id'] for brand in chosen}
     today = now().date().isoformat()
     closed = []
     for path, data in open_runs(root):
@@ -4022,6 +4174,8 @@ def cmd_run_start(args):
                 'resumed_run': True, 'note': 'An unfinished {} run from {} carries on at the next brand.'.format(
                     label, data['name'][:10])}, session=getattr(args, 'session', None)))
     # Caiman 0.3.34: brands an earlier run of this workflow was finished without go first, without asking.
+    # Caiman 0.4.1 (FLAGS P495): carried_first() filters entries by chosen, so excluded brands are never carried back
+    # while kept brands keep their carry-over priority.
     chosen, origin = carried_first(still_to_do(root, workflow, goal), chosen)
     path, data, flagged = create_run(root, workflow, chosen, brands, alerts, goal, bool(args.scheduled), plugin, origin,
                                      closed)
@@ -5493,7 +5647,10 @@ def cmd_summary(args):
     brands, skipped, alerts, saved = current_brands(root, plugin)
     scope_alerts = brand_scope_alerts(brands)
     everyone = brands
-    brands = pick_brands(brands, args.brands)
+    if args.brands:
+        brands = pick_brands(brands, args.brands)
+    else:
+        brands, _excluded = split_left_out(root, brands)
     if not brands:
         raise WorkspaceError('There are no Caiman business folders here to summarize.')
     cards = []
@@ -5941,7 +6098,12 @@ def cmd_dashboard(args):
     if not brands:
         raise WorkspaceError("There are no Caiman business folders in {} (Claude looked three levels down), so there's no "
                              'dashboard to build. Run workspace.py find to see what is here.'.format(root))
-    chosen = pick_brands(brands, args.brands)
+    excluded = []
+    if args.brands:
+        chosen = pick_brands(brands, args.brands)
+    else:
+        chosen, excluded = split_left_out(root, brands)
+    chosen_id_set = {brand['id'] for brand in chosen}
     results, built = [], []
     for brand in chosen:
         folder = brand_folder(root, brand)
@@ -6043,6 +6205,8 @@ def cmd_dashboard(args):
                       'fallback': rel(root, Path(data['fallback'])), 'page': rel(root, Path(data['page'])),
                       'classic': rel(root, Path(data['classic'])) if data.get('classic') else None,
                       'reworked': not five.get('not_written') if five else False, 'go_lines': five.get('go_lines'),
+                      'reworked_skipped': list(five.get('skipped') or []) if five else [],
+                      'reworked_problems': list(five.get('problems') or []) if five else [],
                       'run': handed.stem if handed is not None else None, 'attach': attach,
                       'brands': [item.get('brand') for item in data.get('brands') or []],
                       'note': one_line(data.get('member_message'), 600),
@@ -6059,6 +6223,9 @@ def cmd_dashboard(args):
         if earlier:
             message += ' From an earlier day than {}: {}.'.format(run_day_words(last), '; '.join(
                 '{} ({})'.format(item['brand'], run_day_words(item['day'])) for item in earlier))
+        if merged.get('reworked') and merged.get('reworked_skipped'):
+            message += ' Left out of the reworked All brands page (no reworked page on file): {}.'.format(
+                names(merged['reworked_skipped']))
     elif done:
         message = "Built {}'s dashboard{}, but couldn't put them together: {}".format(
             names([entry['name'] for entry in done]), 's' if len(done) > 1 else '', (merged or {}).get('note'))
@@ -6112,6 +6279,8 @@ def build_parser():
     status = common(commands.add_parser('status', help='One table across the brands.'))
     status.add_argument('--brands', help='Only these brands (IDs, names, folders or slugs, separated by commas).')
     status.add_argument('--quick', action='store_true', help="Read files only; don't run the kits' scripts.")
+    status.add_argument('--max-seconds', type=float,
+                        help='Caiman 0.4.1 (FLAGS P469): stop checking brands after this many seconds and return completed rows.')
     plan = common(commands.add_parser('plan', help="Merge each brand's NEXT_STEP.py into one ranked plan."))
     plan.add_argument('--brands')
     plan.add_argument('--timeout', type=int, default=STEP_SECONDS, help='Seconds each brand\'s NEXT_STEP.py may take.')

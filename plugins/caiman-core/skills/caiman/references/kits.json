@@ -1,9 +1,9 @@
 {
   "schema": "caiman.plugin-kits.v1",
-  "plugin": "0.4.0",
+  "plugin": "0.4.1",
   "kits": {
-    "vip": 100,
-    "gls-plus": 94
+    "vip": 101,
+    "gls-plus": 95
   },
   "about": "The kit numbers this Caiman plugin goes with, one per membership, for the setup check: a live kit past them means a newer plugin is out. build.py keeps it in step with its TIERS and plugin.json."
 }
