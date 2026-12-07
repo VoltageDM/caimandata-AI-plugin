@@ -3776,6 +3776,7 @@ def prefetch_reads(workflow, brand, moment, root=None, deadline=None):
         first, last = (today - dt.timedelta(days=7)).isoformat(), (today - dt.timedelta(days=1)).isoformat()
         span = "the VIP Machine's four weeks, {} to {}".format(start, end)
         sqp = refresh_sqp_reads(root, brand, deadline) if workflow in SQP_PREFETCH_WORKFLOWS else []
+        has_weekly_refresh = root is not None and (guide_folder(brand_folder(root, brand)) / 'WEEKLY_REFRESH.py').is_file()
         machine = [ads_read('sp-search-terms-4-weeks', 'analytics_search_term_report', slug,
                          'Sponsored Products search terms, ' + span, ad_product='SP', start_date=start, end_date=end),
                 ads_read('sp-advertised-products-4-weeks', 'analytics_advertised_asin_report', slug,
@@ -3784,16 +3785,18 @@ def prefetch_reads(workflow, brand, moment, root=None, deadline=None):
                 ads_read('sp-campaigns-4-weeks', 'analytics_campaign_performance', slug,
                          'Sponsored Products by campaign (the totals), ' + span, ad_product='SP', start_date=start,
                          end_date=end),
-                ads_read('sb-campaigns-4-weeks', 'analytics_campaign_performance', slug,
-                         'Sponsored Brands by campaign, ' + span, ad_product='SB', start_date=start, end_date=end),
-                ads_read('sd-campaigns-4-weeks', 'analytics_campaign_performance', slug,
-                         'Sponsored Display by campaign, ' + span, ad_product='SD', start_date=start, end_date=end),
                 ads_read('sp-placements-4-weeks', 'analytics_placement_performance', slug,
-                         'Sponsored Products by placement, ' + span, start_date=start, end_date=end),
+                         'Sponsored Products by placement, ' + span, ad_product='SP', start_date=start, end_date=end),
                 ads_read('sp-search-terms-last-7-days', 'analytics_search_term_report', slug,
                          'Sponsored Products search terms, the last 7 complete days, {} to {}'.format(first, last),
                          ad_product='SP', start_date=first, end_date=last)]
-        if root is not None and (guide_folder(brand_folder(root, brand)) / 'WEEKLY_REFRESH.py').is_file():
+        # Caiman 0.5.0 (D7-TF2): skip unused SB/SD 4-week campaign totals when WEEKLY_REFRESH.py plans the refresh.
+        if not has_weekly_refresh:
+            machine.insert(3, ads_read('sb-campaigns-4-weeks', 'analytics_campaign_performance', slug,
+                                       'Sponsored Brands by campaign, ' + span, ad_product='SB', start_date=start, end_date=end))
+            machine.insert(4, ads_read('sd-campaigns-4-weeks', 'analytics_campaign_performance', slug,
+                                       'Sponsored Display by campaign, ' + span, ad_product='SD', start_date=start, end_date=end))
+        if has_weekly_refresh:
             for read in machine:
                 if read['read'] in REFRESH_READ_NAMES:
                     read['refresh_read'] = True

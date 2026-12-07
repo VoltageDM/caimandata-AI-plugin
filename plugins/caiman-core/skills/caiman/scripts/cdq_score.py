@@ -165,7 +165,9 @@ def find_listing_check(root):
     for base in places:
         if not base:
             continue
-        for rel in (".claude/skills/listing-autotune/scripts/listing_check.py",
+        for rel in (".claude/skills/listing-copy/scripts/listing_check.py",
+                    "skills/listing-copy/scripts/listing_check.py",
+                    ".claude/skills/listing-autotune/scripts/listing_check.py",
                     "skills/listing-autotune/scripts/listing_check.py"):
             path = Path(base) / rel
             if path.is_file():
@@ -173,7 +175,7 @@ def find_listing_check(root):
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
                 return module
-    raise Problem("The kit's listing check (.claude/skills/listing-autotune/scripts/listing_check.py) isn't in this "
+    raise Problem("The kit's listing check (.claude/skills/listing-copy/scripts/listing_check.py) isn't in this "
                   "business folder. Update the kit with kit-sync, then score again.")
 
 
