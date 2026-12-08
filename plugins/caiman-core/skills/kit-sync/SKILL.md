@@ -1,6 +1,6 @@
 ---
 name: kit-sync
-description: "Installs or updates a member's Caiman kit (scripts, guides, and .claude/skills/) in their business folder while keeping all member work safe in _previous-kit/<date>/. (Caiman 0.5.0)"
+description: "Installs or updates a member's Caiman kit (scripts, guides, and .claude/skills/) in their business folder while keeping all member work safe in _previous-kit/<date>/. (Caiman 0.5.1)"
 ---
 
 # Caiman Kit Sync (0.5.0)

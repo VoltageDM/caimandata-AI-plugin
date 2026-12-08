@@ -6212,9 +6212,7 @@ def cmd_dashboard(args):
                       'reworked_problems': list(five.get('problems') or []) if five else [],
                       'run': handed.stem if handed is not None else None, 'attach': attach,
                       'brands': [item.get('brand') for item in data.get('brands') or []],
-                      'note': one_line(data.get('member_message'), 600),
-                      'publish_plan_command': 'python3 {} --project-root {} --publish-plan'.format(quoted(merger),
-                                                                                                quoted(root))}
+                      'note': one_line(data.get('member_message'), 600)}
     done = [entry for entry in results if entry['status'] == 'built']
     others = [entry for entry in results if entry['status'] != 'built']
     if merged and merged['status'] == 'merged':
@@ -6244,15 +6242,12 @@ def cmd_dashboard(args):
     return {'schema': SCHEMA, 'command': 'dashboard', 'workspace': str(root), 'plugin_version': plugin,
             'status': 'built' if merged and merged['status'] == 'merged' else ('partial' if done else 'failed'),
             'brands': results, 'merged': merged, 'member_message': message,
-            'how_to_continue': ("Give the member the merged dashboard's file first (Caiman 0.3.59): merged.fallback is All "
+            'how_to_continue': ("Give the member the merged dashboard's file first (Caiman 0.5.1): merged.fallback is All "
                                 "brands, in the reworked design when merged.reworked is true (the classic page when every "
                                 "brand's kit here is older), with the run's go list when merged.go_lines says so, and "
                                 "merged.attach lists it first and then each brand's own page: attach those files with the "
-                                'handoff. To open it in Claude as well, publish it as one Claude Dashboard artifact with '
-                                "the publish plan (merged.publish_plan_command; the kit's CAIMAN DASHBOARD.md, \"Several "
-                                'brands\"): what is published in Claude is still the classic page this release, without '
-                                'the go list. For a brand that needs a kit update or failed, say so plainly and carry on '
-                                'with the others.')}
+                                'handoff. Never publish a Caiman Dashboard as a Claude artifact. For a brand that needs a '
+                                'kit update or failed, say so plainly and carry on with the others.')}
 
 
 # ---------------------------------------------------------------- the command line

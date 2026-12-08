@@ -29,7 +29,7 @@ The member bought Caiman so their Amazon business gets run well, not to learn an
 | History older than the connector reaches | optional: offer after the first view, only if it changes a decision (last year's Q4, seasonality for a stock plan) | the same |
 | The VIP Machine's Sponsored Products lists | the connector's exports (`export_ads_objects`), one list at a time, as part of Deep Seed (step 6); the Ads bulk file download only when an export can't be used | not used |
 
-On VIP, a skill that offers "the connector or an uploaded export" means the connector. Ask for an upload only when the connector can't give it (for example the hourly report for dayparting), and say why.
+On VIP, a skill that offers "the connector or an uploaded export" means the connector. Ask for an upload only when the connector can't give it (for example an hourly performance export), and say why.
 
 On GLS+, Seller Central data only comes from downloads. Ask for the ones the step in hand needs (`NEXT_STEP.py` names them, with the dates), in one message with the exact place to click, and keep working on the Ads side while they download. They can drop the files into the chat or tell you where they saved them; you put them in the business folder.
 

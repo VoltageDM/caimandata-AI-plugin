@@ -134,7 +134,7 @@ RULES_END_RE = re.compile(r'<!--\s*CAIMAN[\s_-]*RULES[\s_-]*END\b.*?-->', re.I |
 # reads it. In a CLIENT_RULES.md without the block these are replaced by it, since it carries their current form; a
 # line inside the block that isn't here (or in the kit's block) is the member's and is kept outside it. Any other line
 # is the member's and stays where it is. This list only recognizes copies, and nothing is refused because of it. When a
-# kit changes a line of its block, the new line's SHA-256 goes here too (tests/v328_ks checks it).
+# kit changes a line of its block, the new line's SHA-256 goes here too (tests/v501_fixes/test_v501_kit.py checks it).
 SHIPPED_RULES_LINES = frozenset((
     '001a16154cf32ce457f6895dbc4c30eada5df24d7dc6775f5fe97d1c80694e73',
     '026ffe8f74b7752a7fb13215043848129c0857e468f560aa53c6e02b813e611d',
@@ -144,14 +144,20 @@ SHIPPED_RULES_LINES = frozenset((
     '05387a1e6204d2513028b1b1becbf8671c07a6b275949e4837d29d0e29a5a3c2',
     '0916ec1c56e5ec9a2dd6ef647f4a97a6b8377f4b04567a786c2576796134db64',
     '0bd1dd6842e32be7c6a563a3782b5df56bd2417c1eda62a58efbbef1de772311',
+    '0cd4da5ffb06664cb1b51f09e2284cbdf66f9a464c8e5861e9ff588da7b09db8',
     '1500093468fc3038c33ee71f0d05cc2eed29f0a9d8cdc556d712a8a56b1c06d1',
+    '16b90dfd18fd453f66115ae8a6b293d6fe87bbf77e0fabdccb121c72c68980c5',
+    '1b7e730c662f7be2118fc0fd11cbd683dc7dc5a2ed1b9974afa9273cc6eeb9d9',
     '22468c3136e8e9d8b607cac5e781716a3963b18b5365b60d5f4552c64a6780be',
+    '22f8e8be0861faf6677cd57351e0029420b2c8ce667bf6e3b6b03f8693f6cd28',
     '243c0297e356857dca5170e79827f4fcac596c45eab29a0f34224d72e4cc875f',
     '24e7f354e17b8c2c9eab069102e93a5a7f169774db0867ed5b9da6f913a06d5e',
+    '268feec99c480543587a750d5a0d713e71b3bcfb27940adfa8da14dc5bda255a',
     '2aa3b0c7c344b39cf17965574a1c8674d26556f2175b9f3fc7fd48c9b1d3776c',
     '2be929a3283f4417c9695b90003861bfb5ca9f51fd2801e612f7d36e67b2bfc0',
     '2fe162089d8993712aa6438e3c931d8e18f8d01d8f8e11be11d6f812d8e310cf',
     '34e9534b454884b38784eacedd84c613d962f7db48c7ce500e7f67fad57f682c',
+    '382963e88f9006565b71571caabb9d01fe9e2d0b6c7ec854055d94c1dfeafbcd',
     '3a3877fce3e4ed03a9f75f3fe160a0fb068b3bd3f77d6bc7ce0b5882ef886f62',
     '4e699a1a9c8d15325b67e1906544d3beeef8e6093b83be66df6270c82da46a27',
     '4f521623e5d0b2bca89ad859f095754beaad1d21d070bd805ad99c3448890394',
@@ -161,6 +167,7 @@ SHIPPED_RULES_LINES = frozenset((
     '63ac05d424e3135a1880030ac1e4c2f8e32b1c6267a6fe1141fdb64f3ccb15a0',
     '67123ab963e20ce70f06733049c824389dca0b29a92ab504a78a362f511ebf32',
     '687dbb4d3a3b7b53a949d66397d9bc5b5b69be54edd867d64e5806f1308bf7fe',
+    '699645f4370de2371238a9fab9174f5ce9193f16b069daf9d96272a35e1cc186',
     '6b9dd71d38804fcf574cd9656c0fdae0e47871882e560ec80fed4ac1aa91b1ef',
     '715a5b630da6397851f3a26f5e551a3cb092cdcae4bb7aabf86688b50eacd5d7',
     '74685408cc382f5da45cde029b3bb7f4b1a5d87dc354e6abc5bcad66fe24c8b1',
@@ -195,9 +202,12 @@ SHIPPED_RULES_LINES = frozenset((
     'cedddddf7d90be087b403331f54c512b8bba6e9da325e714cdbd85893db43b6b',
     'd01317a999237b0cb3c1bdbff3868fa8ce3bf0d16254ab9929de3e46fe6eff25',
     'd02ca6b4486069e845ba17529705de826a556c07757d361bb7d9fcfbac48ac94',
+    'd1cb5fc5554c385a176d97770dcb224a87c0c603d8a9de4f0972916ce7f6ab33',
     'e1909b3d9cc0a1dad2fde52834f79d3767badb9b85c60fe88736753a60c612ff',
+    'e2e5b4a0d3ef1412be946e05f8f34430f1bc66fe04b23bf646e2b5bfc926002b',
     'e6c04b89ceb05cd773db7f69bb5719bef860e56e01fbecf6713d52cd8438c273',
     'eefb65ba91a39f7760c4ba056300cdfa872a5dc5ca36afa29f9217fed990455a',
+    'efec0fad35929d1cecb818b01296adce0201aea53ec7ba534f395a8832e236e4',
     'f22387b86640739d473bdcae5471d2e254c85c314341e05f90c561552c52a57f',
     'f30d70571df91cbe2d0f532f65eea419e42fb1750ff283c7386b52c308e2d862',
     'f8812eddd2e37f4e04e3354429e8894dc6beb2b5b60fc645956e42fc5f978511',

@@ -17,7 +17,7 @@ format rules and a claim that only needs its fact on file cost listing-health po
 Bands: Strong 80+, Adequate 50 to 79, Needs Work under 50. Caiman's listing score, built on Amazon's
 published shopping-intent research. Not an Amazon metric.
 
---grades   Claude's grades for this listing, by alexa-audit's rubric (meaning, specificity and placement, never
+--grades   Claude's grades for this listing, by listing-copy's COSMO rubric (meaning, specificity and placement, never
            keyword counting):
            {"asin": "B0...", "sku": "...", "product": "short name",
             "relations": {"used_for_func": {"grade": 2, "evidence": "..."}, ... all 15 ...},
@@ -92,8 +92,8 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 WEIGHTS = {"cosmo": 0.50, "questions": 0.30, "health": 0.20}
 CAP = 49
 
-# The 15 relations of the COSMO paper's Table 2, in alexa-audit's order, with the question each answers.
-# alexa-audit keeps the paper's spelling xIntersted_in; xInterested_in is read as the same relation.
+# The 15 relations of the COSMO paper's Table 2, in listing-copy's order, with the question each answers.
+# Caiman keeps the paper's spelling xIntersted_in; xInterested_in is read as the same relation.
 RELATIONS = [
     ("used_for_func", "What it does for you", "what job does it do?"),
     ("used_for_eve", "The occasion or activity", "what event or activity is it for?"),
@@ -160,21 +160,31 @@ def read_json(path, what):
 
 
 def find_listing_check(root):
-    """The kit's listing_check.py: the business folder's skills first, then a plugin with the skills built in."""
-    places = [root, Path(__file__).resolve().parents[3], os.environ.get("CLAUDE_PLUGIN_ROOT")]
-    for base in places:
-        if not base:
+    """The kit's listing_check.py: the business folder's skills first, then sibling or plugin copy."""
+    here = Path(__file__).resolve()
+    candidates = []
+    if root:
+        candidates.append(Path(root) / ".claude/skills/listing-copy/scripts/listing_check.py")
+        candidates.append(Path(root) / "skills/listing-copy/scripts/listing_check.py")
+    candidates.append(here.parent / "listing_check.py")
+    for parent in list(here.parents)[:5]:
+        candidates.append(parent / ".claude/skills/listing-copy/scripts/listing_check.py")
+        candidates.append(parent / "skills/listing-copy/scripts/listing_check.py")
+    plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT")
+    if plugin_root:
+        candidates.append(Path(plugin_root) / "skills/listing-copy/scripts/listing_check.py")
+        candidates.append(Path(plugin_root) / ".claude/skills/listing-copy/scripts/listing_check.py")
+    seen = set()
+    for path in candidates:
+        key = str(path)
+        if key in seen:
             continue
-        for rel in (".claude/skills/listing-copy/scripts/listing_check.py",
-                    "skills/listing-copy/scripts/listing_check.py",
-                    ".claude/skills/listing-autotune/scripts/listing_check.py",
-                    "skills/listing-autotune/scripts/listing_check.py"):
-            path = Path(base) / rel
-            if path.is_file():
-                spec = importlib.util.spec_from_file_location("_cdq_listing_check", str(path))
-                module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-                return module
+        seen.add(key)
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("_cdq_listing_check", key)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
     raise Problem("The kit's listing check (.claude/skills/listing-copy/scripts/listing_check.py) isn't in this "
                   "business folder. Update the kit with kit-sync, then score again.")
 
@@ -386,7 +396,7 @@ def read_relations(grades):
         given[ALIASES.get(key, key)] = value
     unknown = sorted(set(given) - {r[0] for r in RELATIONS})
     if unknown:
-        raise Problem("Unknown relations in the grades: {}. Use alexa-audit's 15.".format(", ".join(unknown)))
+        raise Problem("Unknown relations in the grades: {}. Use the 15 COSMO relations.".format(", ".join(unknown)))
     missing = [r[0] for r in RELATIONS if r[0] not in given]
     if missing:
         raise Problem("Grade all 15 relations (N/A where one doesn't apply). Missing: {}.".format(", ".join(missing)))
@@ -944,7 +954,7 @@ def score(args):
     }
     saved_to, index_path, not_saved, own_note = None, None, None, None
     # Caiman 0.3.43 (review item 11): by default only this business's own products are kept; another seller's listing
-    # (alexa-audit's comparisons, "what would this listing score") prints its score and is kept only with --save.
+    # (competitor listing comparisons, "what would this listing score") prints its score and is kept only with --save.
     own = None
     if saving and key:
         known_asins, known_skus, where = own_products(root)

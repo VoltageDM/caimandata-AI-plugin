@@ -164,21 +164,42 @@ KIT_SYNC_SECONDS = 60
 PREFLIGHT_SECONDS = 90
 PREFLIGHT_MAX_SECONDS = 300     # Caiman 0.3.44 (FLAGS P202): plus a minute per GB in the VIP Machine's feeders/inbox, to this
 GB = 1024 ** 3
+SETUP_CHECK_MAX_SECONDS_ENV = 'CAIMAN_SETUP_CHECK_MAX_SECONDS'
+_DEADLINE = None                # Caiman 0.5.1 (FLAGS P395 / ebasng): active monotonic deadline when --max-seconds is set
 
 
-def folder_bytes(folder, limit=200000):
+def _time_left(cap=None):
+    """Seconds remaining under --max-seconds (or cap when smaller), else cap (None if unbounded)."""
+    if _DEADLINE is None:
+        return cap
+    rem = _DEADLINE - time.monotonic()
+    return rem if cap is None else min(cap, rem)
+
+
+def _budget_expired(margin=0.0):
+    return _DEADLINE is not None and (time.monotonic() + margin) >= _DEADLINE
+
+
+def folder_bytes(folder, limit=200000, max_seconds=5.0):
     """The bytes under a folder (file sizes from the directory listing, no file read), 0 when it isn't there; stops
-    counting after `limit` files so a huge folder can't hold the check up. Never raises."""
+    counting after `limit` files or `max_seconds` (bounded by --max-seconds) so a huge slow/synced folder can't
+    hold the check up (Caiman 0.5.1, ebasng). Never raises."""
     total, count = 0, 0
+    cap = _time_left(max_seconds)
+    if cap is not None and cap <= 0:
+        return 0
+    stop_at = (time.monotonic() + cap) if cap is not None else None
     try:
         for base, _dirs, files in os.walk(str(folder)):
+            if stop_at is not None and time.monotonic() >= stop_at:
+                return total
             for name in files:
                 try:
                     total += os.stat(os.path.join(base, name)).st_size
                 except OSError:
                     continue
                 count += 1
-                if count >= limit:
+                if count >= limit or (stop_at is not None and (count & 255) == 0 and time.monotonic() >= stop_at):
                     return total
     except OSError:
         pass
@@ -2725,7 +2746,7 @@ def business_views(root):
         return found
     for current, subfolders, files in os.walk(str(reviews)):
         folders += 1
-        if folders > MAX_REVIEW_FOLDERS:
+        if folders > MAX_REVIEW_FOLDERS or ((folders & 63) == 0 and _budget_expired()):
             break
         if 'operating-view.json' in files:
             path = Path(current) / 'operating-view.json'
@@ -2777,7 +2798,7 @@ def read_only_reviews(root):
     found, folders = [], 0
     for current, subfolders, files in os.walk(str(reviews)):
         folders += 1
-        if folders > MAX_REVIEW_FOLDERS:
+        if folders > MAX_REVIEW_FOLDERS or ((folders & 63) == 0 and _budget_expired()):
             break
         here = Path(current)
         if 'review-receipt.json' not in files or 'dashboard.json' not in files or len(here.relative_to(reviews).parts) > 5:
@@ -3192,11 +3213,29 @@ def preflight(root, machine):
                       'TROUBLESHOOTING.md). Don\'t copy files over the VIP Machine by hand.',
             member_next='Claude looks into it and tells you what it finds.',
             short='the VIP Machine folder is incomplete'), None
-    # Caiman 0.3.44 (FLAGS P202): a machine whose feeders/inbox holds gigabytes of past report files needs longer than
-    # 90 seconds (one of ours took 104 s on 1.8 GB and passed), so the limit grows with the inbox, and when the check
-    # still doesn't finish the line says the size is why instead of only "didn't finish".
+    # Caiman 0.3.44 (FLAGS P202) & Caiman 0.5.1 (FLAGS P395 / ebasng): cap inbox walk and preflight timeout to
+    # the remaining --max-seconds budget so slow/OneDrive mounts emit clean partial progress instead of timing out.
+    if _budget_expired(margin=2.0):
+        return make_check(
+            'vip_machine', label, ATTENTION,
+            "The VIP Machine's check was skipped because --max-seconds was reached.",
+            next_step='setup_check --max-seconds budget reached before weekly-preflight. Run it with a higher --max-seconds or run: ' + by_hand,
+            member_next="Claude runs the VIP Machine's check on its own with more time.",
+            short="the VIP Machine's check was deferred (--max-seconds)",
+            details={'time_limited': True}), None
     inbox_bytes = folder_bytes(machine / 'feeders' / 'inbox')
     seconds = min(PREFLIGHT_SECONDS + 60 * int((inbox_bytes + GB - 1) // GB), PREFLIGHT_MAX_SECONDS)
+    rem = _time_left(float(seconds))
+    if rem is not None:
+        if rem <= 2.0:
+            return make_check(
+                'vip_machine', label, ATTENTION,
+                "The VIP Machine's check was skipped because --max-seconds was reached.",
+                next_step='setup_check --max-seconds budget reached before weekly-preflight. Run it with a higher --max-seconds or run: ' + by_hand,
+                member_next="Claude runs the VIP Machine's check on its own with more time.",
+                short="the VIP Machine's check was deferred (--max-seconds)",
+                details={'time_limited': True, 'inbox_bytes': inbox_bytes}), None
+        seconds = max(3, int(rem))
     code, out, err, failed = run_program(command, root, seconds)
     if failed:
         size = ('its feeders/inbox holds {:.1f} GB of past report files, which is why it needs longer; '.format(inbox_bytes / GB)
@@ -3801,6 +3840,9 @@ def parse_args(argv):
                         help='Where this session runs (Caiman 0.3.40): cloud (a task in the cloud linked to the '
                              "member's computer through the desktop app) or computer (Claude Code or a local session "
                              'on it). CAIMAN STATUS.md says it in plain words. Left out: no line.')
+    parser.add_argument('--max-seconds', type=float, default=None,
+                        help='Caiman 0.5.1 (FLAGS P395 / ebasng): bound slow directory scans and VIP preflight to '
+                             'this many seconds and return partial-progress JSON cleanly instead of timing out.')
     # Caiman 0.3.40: the instructions may pass a flag this copy is too old to know (a kit's SETUP_CHECK.py behind
     # the plugin): it still checks, and says so, rather than stopping.
     args, unknown = parser.parse_known_args(argv)
@@ -3836,6 +3878,26 @@ def parse_args(argv):
 
 
 def run(args):
+    global _DEADLINE
+    prev_deadline = _DEADLINE
+    started = time.monotonic()
+    budget = getattr(args, 'max_seconds', None)
+    if budget is None and not getattr(args, 'in_workspace', False):
+        env_raw = os.environ.get(SETUP_CHECK_MAX_SECONDS_ENV, '').strip()
+        if env_raw:
+            try:
+                budget = float(env_raw)
+            except ValueError:
+                budget = None
+    if prev_deadline is None and budget is not None and budget > 0:
+        _DEADLINE = started + float(budget)
+    try:
+        return _run_inner(args, started)
+    finally:
+        _DEADLINE = prev_deadline
+
+
+def _run_inner(args, started):
     now = dt.datetime.now().astimezone()
     now_utc = now.astimezone(dt.timezone.utc)
     root = Path(os.path.abspath(os.path.expanduser(args.project_root.strip())))
@@ -3952,6 +4014,10 @@ def run(args):
               'status_file': status_file}
     if getattr(args, 'where', None):
         result['where'] = args.where  # Caiman 0.3.40 (FLAGS F30)
+    if _DEADLINE is not None and (_budget_expired() or any(as_dict(c.get('details')).get('time_limited') for c in checks)):
+        result['partial'] = True
+        result['time_limited'] = True
+        result['elapsed_seconds'] = round(time.monotonic() - started, 2)
     puller = report_puller_for(root)   # Caiman 0.3.57 (FLAGS F148); the report puller's switch since 0.3.58 (F157)
     if puller:
         result['report_puller'] = puller
@@ -4057,7 +4123,7 @@ def workspace_brands(root):
             return
         for child in children:
             seen[0] += 1
-            if seen[0] > WORKSPACE_MAX_FOLDERS:
+            if seen[0] > WORKSPACE_MAX_FOLDERS or ((seen[0] & 63) == 0 and _budget_expired()):
                 return
             low = child.name.lower()
             if (child.name.startswith('.') or low in ('__pycache__', '__macosx', 'node_modules', 'workspace-runs')
@@ -4096,7 +4162,7 @@ def workspaces_further_down(root):
             return
         for child in children:
             seen[0] += 1
-            if seen[0] > WORKSPACE_MAX_FOLDERS:
+            if seen[0] > WORKSPACE_MAX_FOLDERS or ((seen[0] & 63) == 0 and _budget_expired()):
                 return
             low = child.name.lower()
             if (child.name.startswith('.') or low in ('__pycache__', '__macosx', 'node_modules', 'workspace-runs')
@@ -4225,6 +4291,7 @@ def _workspace_left_out(root, folders):
 def run_workspace(args, root, folders, now):
     """The check for each brand in its own business folder (each saves its own CAIMAN STATUS.md), and one answer
     and one CAIMAN STATUS.md for the workspace folder."""
+    started = time.monotonic()
     folders, left_out_names = _workspace_left_out(root, folders)
     brands, reports, with_ids, flag_lists = [], [], [], []
     # Skills named like the kits' that load from outside the business folders are the session's, not one brand's:
@@ -4236,7 +4303,14 @@ def run_workspace(args, root, folders, now):
         outside, outside_record = check_outside_skills(root, names, args.plugin_version)
     except Exception as error:                      # this check never stops the others
         outside, outside_record = None, {'error': '{}: {}'.format(type(error).__name__, one_line(error, 200))}
+    brands_unchecked = []
     for folder in folders:
+        if brands and _budget_expired(margin=1.0):
+            try:
+                brands_unchecked.append(folder.relative_to(root).as_posix())
+            except ValueError:
+                brands_unchecked.append(str(folder))
+            continue
         sub = argparse.Namespace(**vars(args))
         sub.project_root = str(folder)
         sub.skip_outside_skills = True
@@ -4299,6 +4373,15 @@ def run_workspace(args, root, folders, now):
               'status_file': None}
     if getattr(args, 'where', None):
         result['where'] = args.where  # Caiman 0.3.40 (FLAGS F30)
+    if brands_unchecked:
+        result['partial'] = True
+        result['time_limited'] = True
+        result['brands_unchecked'] = brands_unchecked
+        result['elapsed_seconds'] = round(time.monotonic() - started, 2)
+    elif _DEADLINE is not None and _budget_expired():
+        result['partial'] = True
+        result['time_limited'] = True
+        result['elapsed_seconds'] = round(time.monotonic() - started, 2)
     if reports:
         extras = [{key: entry.get(key) for key in WORKSPACE_KEYS} for entry in with_ids]   # 0.3.62: skill_use too
         # A business folder copied to start another brand keeps the first one's ID: an ID that repeats names neither.
