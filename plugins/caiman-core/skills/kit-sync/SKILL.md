@@ -1,11 +1,11 @@
 ---
 name: kit-sync
-description: "Installs or updates a member's Caiman kit (scripts, guides, and .claude/skills/) in their business folder while keeping all member work safe in _previous-kit/<date>/. (Caiman 0.5.1)"
+description: "Installs or updates a member's Caiman kit (scripts, guides, and .claude/skills/) in their business folder while keeping all member work safe in _previous-kit/YYYY-MM-DD/. (Caiman 0.5.2)"
 ---
 
-# Caiman Kit Sync (0.5.0)
+# Caiman Kit Sync
 
-Install, repair, or upgrade a Caiman VIP (`Kit 102`) or GLS+ (`Kit 96`) business folder using `scripts/kit_sync.py`. Member files and edits are never deleted — replaced or retired kit files move cleanly into `_previous-kit/<date>/`.
+Install, repair, or upgrade a Caiman VIP or GLS+ business folder using `scripts/kit_sync.py` (current release versions live in `../caiman/references/kits.json` and `get_kit_download`). Member files and edits are never deleted — replaced or retired kit files move cleanly into `_previous-kit/<date>/`.
 
 ## 1. Check Status First
 
@@ -19,9 +19,9 @@ python3 scripts/kit_sync.py status --folder "<business folder>"
   ```bash
   python3 scripts/kit_sync.py install --folder "<business folder>" --zip "<downloaded kit.zip>"
   ```
-- **Multi-brand workspace:** iterate each brand subfolder safely, never crossing brand boundaries.
+- **Multi-brand workspace:** iterate each brand subfolder via `workspace.py update-plan` / `workspace.py update`, never crossing brand boundaries.
 - **On VIP upgrades:** `kit_sync.py` automatically runs `RUNTIME_UPDATE.py` to bring the VIP Machine engine up to the kit version while keeping member settings and approved schedules intact.
-- **Retired skills & guides (`0.5.0` clean-cut):** `kit_sync.py` automatically moves unchanged retired legacy skills/guides into `_previous-kit/<date>/` and names any file the member edited so nothing is lost.
+- **Retired skills & guides:** `kit_sync.py` automatically moves unchanged retired legacy skills/guides into `_previous-kit/<date>/` and names any file the member edited so nothing is lost.
 
 ## 3. Move Aside Old Unmanaged Copies (Only With Member Approval)
 

@@ -923,18 +923,16 @@ def kit_result(verdict, tier, number, plugin, details, leftovers=None, locked=No
             'kit', 'Kit', ATTENTION,
             'Your {} is newer than the Caiman plugin in the Claude app. Everything works; the plugin needs an '
             'update.'.format(name),
-            next_step='{} (kit {}, plugin {}). The kit can stay; suggest the member updates the Caiman '
-                      'plugin and starts a new task. If Update says Caiman is already current, the kit\'s '
-                      'TROUBLESHOOTING.md, "The Caiman plugin won\'t update", has the steps: for the Claude app (it may '
-                      'hold an old copy of the Caiman marketplace: remove it, quit and reopen Claude, add '
-                      'VoltageDM/caimandata-AI-plugin again, install Caiman from it) and for the desktop app\'s Code tab, '
-                      'which installs from a local copy that doesn\'t refresh on its own (claude plugin marketplace update '
-                      'caimandata, then claude plugin install caiman-core@caimandata, and auto-update on for the '
-                      'marketplace; the claude.ai and Code-tab installs are separate).'.format(
-                          said, details.get('kit_core_version'), plugin),
-            member_next='Update the Caiman plugin in the Claude app (usually under Customize, then Plugins), then '
-                        'start a new task. If it says it\'s already up to date, Claude walks you through refreshing the '
-                        'Caiman marketplace, or the two commands that refresh it in the desktop app\'s Code tab.',
+            next_step='{} (kit {}, plugin {}). The kit can stay; tell the member to update the Caiman plugin ({}) '
+                      'and start a new task. If it still reports an older version after updating on claude.ai, '
+                      'quit and reopen Claude, remove and re-add the Caiman marketplace '
+                      '(VoltageDM/caimandata-AI-plugin), or in Claude Code CLI run: claude plugin marketplace '
+                      'update caimandata, then claude plugin install caiman-core@caimandata (see TROUBLESHOOTING.md).'.format(
+                          said, details.get('kit_core_version'), plugin, PLUGIN_UPDATE_WHERE),
+            member_next='Update the Caiman plugin on claude.ai (or in the Claude app): open Plugins > Add > '
+                        'Manage marketplaces > caimandata-AI-plugin > Check for updates (the plugin page itself has '
+                        'no Update button, and updating on claude.ai also refreshes the Claude Desktop app / Code '
+                        'tab), then start a new task.',
             short='the Caiman plugin needs an update', details=details)
     if verdict == 'other-tier':
         return make_check(
@@ -1213,20 +1211,22 @@ def kit_number(value):
 PLUGIN_KITS_FILE = 'kits.json'                     # Caiman 0.3.43 (FLAGS P198): the plugin's references/kits.json
 # Caiman 0.3.54 (FLAGS P305, a member's flag): the Claude app's menus change, so the steps say where to look and what the
 # buttons were called when this release was made (Claude's help pages, read Nov 18, 2026), never one fixed path.
-PLUGIN_UPDATE_WHERE = ('in the Claude app, open Customize, then Plugins (in Cowork, open the Cowork tab first); on Caiman choose Update, or on the Caiman marketplace it came from choose Check for updates, and Sync automatically there keeps it current. Those are the names as of November 2026: if the app looks different, Claude\'s help page "Use plugins in Claude" (support.claude.com) has the current steps')
+PLUGIN_UPDATE_WHERE = (
+    'on claude.ai (or in the Claude app), open Plugins > Add > Manage marketplaces > caimandata-AI-plugin > '
+    'Check for updates — the Caiman plugin page itself has no Update button, and updating the claude.ai copy also '
+    'refreshes the Claude Desktop app / Code tab (turning Sync automatically on keeps it current). If the menus '
+    'look different, Claude\'s help page "Use plugins in Claude" (support.claude.com) has the current steps'
+)
 PLUGIN_BEHIND_STEPS = (
-    'Tell the member to update the Caiman plugin (' + PLUGIN_UPDATE_WHERE + ') and start a new task. In the Claude '
-    'desktop app\'s Code tab, Update can say Caiman is on the latest version while it isn\'t: the Code tab installs from a '
-    'local copy of the Caiman marketplace that doesn\'t refresh on its own (third-party marketplaces have auto-update off '
-    'by default). There, in a terminal: claude plugin marketplace update caimandata, then claude plugin install '
-    'caiman-core@caimandata, and turn the marketplace\'s auto-update on (/plugin, Marketplaces, caimandata, Enable '
-    'auto-update) so later releases arrive on their own. The claude.ai install and the Code tab\'s are separate: updating '
-    'one doesn\'t update the other, and removing one isn\'t needed to update the other (the kit\'s TROUBLESHOOTING.md, '
-    '"The Caiman plugin won\'t update").')
-PLUGIN_BEHIND_MEMBER = ('A newer Caiman plugin is out. In the Claude app, open Customize, then Plugins, and update Caiman '
-                        'there (Update on Caiman, or Check for updates on the Caiman marketplace), then start a new task. '
-                        'If your app looks different, Claude has the current steps; if the Code tab says it\'s already on '
-                        'the latest version, Claude has the two commands that refresh it.')
+    'Tell the member to update the Caiman plugin (' + PLUGIN_UPDATE_WHERE + ') and start a new task. '
+    'If the Claude Desktop app or Code tab still reports an older version after updating on claude.ai, quit and '
+    'reopen Claude, or in Claude Code CLI run: claude plugin marketplace update caimandata, then claude plugin '
+    'install caiman-core@caimandata (and turn marketplace auto-update on via /plugin > Marketplaces > caimandata). '
+    'Fallback marketplace refresh steps are in the kit\'s TROUBLESHOOTING.md.')
+PLUGIN_BEHIND_MEMBER = (
+    'A newer Caiman plugin is out. On claude.ai (or in the Claude app), open Plugins > Add > Manage marketplaces > '
+    'caimandata-AI-plugin > Check for updates (the plugin page itself has no Update button, and updating on claude.ai '
+    'also refreshes the Claude Desktop app / Code tab), then start a new task.')
 
 
 def plugin_kit_number(tier, plugin, details):
@@ -1310,8 +1310,8 @@ def with_live_kit(kit, lives, unreadable, tier, connector, plugin=None):
                   'this session (Deep Seed and the member\'s request included): call get_kit_download for a fresh link '
                   'and run the kit-sync install (the caiman skill, section 3). If kit-sync says the new kit goes with a '
                   'newer Caiman plugin, it still installs; tell the member to update the plugin (' + PLUGIN_UPDATE_WHERE + ') '
-                  'and start a new task, and if the app says Caiman is already current, take them through '
-                  'the kit\'s TROUBLESHOOTING.md, "The Caiman plugin won\'t update". Then run the setup check again. In a '
+                  'and start a new task; if it still reports an older version, walk them through '
+                  'the kit\'s TROUBLESHOOTING.md. Then run the setup check again. In a '
                   'scheduled or routine run, don\'t '
                   'update: say in the run\'s summary that a newer kit is due; the next session with the member updates '
                   'it.').format(live['release'], have),   # Caiman 0.3.58 (the release review): format the whole sentence

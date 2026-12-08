@@ -1,9 +1,9 @@
 ---
 name: caiman
-description: "Runs a member's Amazon seller business from their Caiman business folder. Use first in every Caiman session for setup check, kit version check, Deep Seed, Daily Check, Weekly Growth Review, Listing & Creative Pack, Stock & Profit Plan, Advertising, SQP, and Caiman Dashboard across single or multi-brand workspaces. (Caiman 0.5.1)"
+description: "Runs a member's Amazon seller business from their Caiman business folder. Use first in every Caiman session for setup check, kit version check, Deep Seed, Daily Check, Weekly Growth Review, Listing & Creative Pack, Stock & Profit Plan, Advertising, SQP, and Caiman Dashboard across single or multi-brand workspaces. (Caiman 0.5.2)"
 ---
 
-# Caiman Operating Entry (0.5.1)
+# Caiman Operating Entry (0.5.2)
 
 Use this skill first in every session inside a Caiman business folder or multi-brand workspace.
 
@@ -19,8 +19,8 @@ Use this skill first in every session inside a Caiman business folder or multi-b
 
 ## 2. Session Start (Run First)
 
-1. Call `list_brands` first (see `references/setup-check.md`), then run the folder's setup check (`python3 SETUP_CHECK.py --project-root "<folder>" --plugin-version 0.5.1 --connector ok|failed|not-connected --connector-brands "<slugs>"`) or multi-brand check (`python3 workspace.py status --folder "<workspace>"`).
-   - If the folder's kit is older than `references/kits.json` (VIP `103`, GLS+ `97`), run `kit-sync` first before continuing — member files are preserved in `_previous-kit/<date>/`.
+1. Call `list_brands` first (see `references/setup-check.md`), then run the folder's setup check (`python3 SETUP_CHECK.py --project-root "<folder>" --plugin-version 0.5.2 --connector ok|failed|not-connected --connector-brands "<slugs>"`) or multi-brand check (`python3 workspace.py status --folder "<workspace>"`).
+   - If the folder's kit is older than `references/kits.json` (VIP `104`, GLS+ `98`), run `kit-sync` first before continuing — member files are preserved in `_previous-kit/<date>/`.
    - If the user is in a free trial week, check `TRIAL_WEEK.py`.
 2. Route the request via `python3 CLIENT_START.py --project-root "<folder>" --goal "<request>"` and open ONLY the owning skill in `.claude/skills/<name>/SKILL.md` (always prefer the business folder's `.claude/skills/` copy over any global copy).
 

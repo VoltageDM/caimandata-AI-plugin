@@ -214,6 +214,17 @@ SHIPPED_RULES_LINES = frozenset((
     'f9573fe17f8fb69a34249dce38f57d07ab23077f4ec6a3a0b43857be396fd721',
     'fac6837080512926991aaee9f6a181906d406128dbc87d6308d233bd15d9f68c',
     'fec37693ecf31208b97fca0d750d9f21190124f7f1e7d87e98db6e133366df32',
+    # Caiman 0.5.2 GLS+ CLIENT_RULES.template.md dead-section-ref fixes:
+    '301ddcf98cdddcbc02e04f29e6fad27dccec2c0cb57fba5aab9c0853453f4937',
+    '39b887d7912a20246bf1191fe1ce9e1d84c9555fd9a962aacbb8c39542ce1c8f',
+    '86f3f444fefdeaaf17f513c31590cb9063202911f749d7e8faf92f687ca4a944',
+    '9d2e5d3e1040efe68db57006769a6e07f2b53a8b8a224965aee8b2eb650c9b05',
+    'a8d7376d110892ca224d726c6a8bd7b7af6cf07782aceb311eaff1c421c3dda7',
+    'ae90fc0a07e92d98625a3bd49a0a0bac10758b4f5145f35113261125fa039d3f',
+    'b3aa34c889a3f274d675ed8af471946fa3cde4668c06eacd5c1d2fe88bb7a3e4',
+    'b75306a5552e4ea17c2f2eb056ce5256b9f8d06dcf190a7b6053aafc6365e740',
+    'd63092a6afb50f7f141711de9810990e7894af50bb80fa590c72d5742eceb755',
+    'eb8c0170cc9345893ca6ef11ef5ade71505be16b169796382f14b9273bcc64a3',
 ))
 
 # What happened to each item that was moved into _previous-kit (the "kind" in results).
