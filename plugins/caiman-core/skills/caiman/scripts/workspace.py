@@ -3871,9 +3871,12 @@ def task_reports(root, data, entry, session=None):
     record = command_line([str(Path(__file__).resolve()), 'run', 'reports', entry['id'], '--workspace', str(root), '--run',
                            data['name']] + (['--session', session] if session else []) + ['--add', '<read>=<report id>'])
     # Caiman 0.3.28: each read names the tool it is polled with (Search Query Performance: get_sqp_batch since 0.3.33,
-    # get_report_status in a run started before it).
+    # get_report_status in a run started before it). Include own_reads so mixed pollers never collapse to one wrong tool.
+    all_poll_reads = list(plan['reads']) + list(plan.get('due_reads') or []) + [
+        item for item in plan.get('own_reads') or [] if isinstance(item, dict) and item.get('read')
+    ]
     return {'requested': requested, 'to_request': to_request,
-            'poll_with': poll_tools(list(plan['reads']) + list(plan.get('due_reads') or [])) or "each read's own poll_with",
+            'poll_with': poll_tools(all_poll_reads) or "each read's own poll_with",
             'record': record}
 
 
@@ -3885,16 +3888,26 @@ def reports_rule(entry, reports, workflow=None):
     sqp = any(read.get('tool') == 'bx_brand_view_sqp' for read in reads)
     ads = any((read.get('poll_with') or 'get_ads_report_status') == 'get_ads_report_status' for read in reads)
     if reports['requested']:
+        pollers = {read.get('poll_with') or 'get_ads_report_status' for read in reads}
+        poller_notes = []
+        if 'get_sqp_batch' in pollers or sqp:
+            poller_notes.append('get_sqp_batch for Search Query Performance, with its sqp_batch_id, every 15 minutes or so and never its reports one by one')
+        if 'get_business_report_periods' in pollers:
+            poller_notes.append('get_business_report_periods for multi-day Business Report batches, with its batch_id')
+        if 'get_report_status' in pollers:
+            poller_notes.append('get_report_status for SP-API reports, with each report_id')
+        if 'get_ads_report_status' in pollers:
+            poller_notes.append('get_ads_report_status for Ads reports, with each report_id')
+        poller_desc = '; '.join(poller_notes) if len(poller_notes) > 1 else (
+            poller_notes[0] if poller_notes else 'get_ads_report_status'
+        )
         parts.append("This brand's reports in task.reports.requested were requested at the start of the run: poll each "
                      'with the tool its read names in poll_with ({}; brand_slug {} and its recorded ID) and use them where '
                      "this workflow reads them; don't request them again. One that failed (FAILED or FATAL, with its "
                      'reason) or expired (source_document_expired when read): request it again here with the same tool '
                      'and arguments, and record the new ID with task.reports.record. If this workflow needs other dates '
                      'than a report\'s arguments, request that one again here with the dates it needs and record its new '
-                     'ID the same way.'.format(
-                         'get_sqp_batch for Search Query Performance, with its sqp_batch_id, every 15 minutes or so and '
-                         'never its reports one by one; get_ads_report_status for Ads reports, with each report_id' if sqp
-                         else 'get_ads_report_status', slug))
+                     'ID the same way.'.format(poller_desc, slug))
     if sqp or any(read.get('refresh_read') for read in reads):
         # Caiman 0.3.28: the SQP weeks the brand's weekly refresh needs were asked for first, and its four-week Ads
         # reports have the same names and arguments as the VIP Machine's reads here.
@@ -4018,16 +4031,35 @@ def parse_read(raw, known, what, own=False):
     return read, value
 
 
+def _default_poll_with(read, ids, tool=None, arguments=None):
+    """Caiman 0.5.5: choose the right polling tool for an own_read when --poll-with is omitted.
+    Multi-day get_business_report_by_asin (period='DAY' or non-digit batch IDs) uses get_business_report_periods;
+    single-day get_business_report_by_asin (all-digit SP-API report_id, no period='DAY') uses get_report_status."""
+    bare_tool = str(tool or '').rsplit('__', 1)[-1].strip().lower()
+    read_low = str(read or '').strip().lower()
+    period_val = str((arguments or {}).get('period') or '').strip().upper() if isinstance(arguments, dict) else ''
+    all_digits = bool(ids) and all(item.isdigit() for item in ids)
+    if (
+        bare_tool == 'get_business_report_periods'
+        or read_low.startswith(('sales-traffic-child-by-day', 'business-report-periods'))
+        or (bare_tool == 'get_business_report_by_asin' and (period_val == 'DAY' or (bool(ids) and not all_digits)))
+    ):
+        return 'get_business_report_periods'
+    if bare_tool == 'get_business_report_by_asin':
+        return 'get_report_status'
+    if bare_tool in ('bx_brand_view_sqp', 'request_sqp_report', 'get_sqp_batch') or read_low.startswith('sqp-'):
+        return 'get_sqp_batch'
+    if bare_tool in ('request_report', 'get_report_status') or all_digits:
+        return 'get_report_status'
+    return 'get_ads_report_status'
+
+
 def own_read(plan, read, ids, args, session, moment):
     """Caiman 0.3.56 (FLAGS P350): keep a read the run didn't list among the brand's own (plan.own_reads), with the tool
     it is polled with and, when given, the tool and arguments that ask for it again. Returns its record."""
-    poll = text_value(getattr(args, 'poll_with', None)) or (
-        'get_report_status' if ids and all(item.isdigit() for item in ids) else 'get_ads_report_status')
-    record = {'read': read, 'own': True, 'poll_with': poll, 'added_at': moment, 'session': session}
     tool = text_value(getattr(args, 'tool', None))
-    if tool:
-        record['tool'] = tool
     raw = text_value(getattr(args, 'arguments', None))
+    given = None
     if raw:
         try:
             given = json.loads(raw)
@@ -4037,6 +4069,11 @@ def own_read(plan, read, ids, args, session, moment):
             raise WorkspaceError('--arguments takes the read\'s arguments as one JSON object, for example '
                                  '\'{"brand_slug": "<slug>", "start_date": "2026-11-01", "end_date": "2026-11-21"}\'. '
                                  'Nothing was recorded.')
+    poll = text_value(getattr(args, 'poll_with', None)) or _default_poll_with(read, ids, tool=tool, arguments=given)
+    record = {'read': read, 'own': True, 'poll_with': poll, 'added_at': moment, 'session': session}
+    if tool:
+        record['tool'] = tool
+    if given is not None:
         record['arguments'] = given
     listed = plan.setdefault('own_reads', [])
     for index, item in enumerate(listed):
@@ -6325,7 +6362,8 @@ def build_parser():
     reports.add_argument('--failed', action='append', metavar='READ=WHY',
                          help='A read whose request failed, and what it said; that brand\'s task asks for it again.')
     reports.add_argument('--poll-with', help='For a read the run didn\'t list: the tool its report is polled with '
-                         '(default: get_report_status for an all-digit ID, else get_ads_report_status).')
+                         '(default: get_business_report_periods for multi-day Business Report batches, get_sqp_batch '
+                         'for SQP, get_report_status for SP-API / all-digit IDs, else get_ads_report_status).')
     reports.add_argument('--tool', help='For a read the run didn\'t list: the tool that asks for it again.')
     reports.add_argument('--arguments', help='For a read the run didn\'t list: its arguments, as one JSON object.')
     run_status = common(run_commands.add_parser('status', help='Where the run stands.'))
