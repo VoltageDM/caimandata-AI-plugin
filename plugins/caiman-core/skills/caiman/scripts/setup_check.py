@@ -4118,11 +4118,10 @@ def save_result(root, checks, now, plugin, status, outside_skills=None):
               'outside_skills': outside_skills}
     target = root / RESULT_FILE
     try:
-        text = portable_path(text)
         if target.is_symlink() or (target.exists() and not target.is_file()):
             return 'something that is not a normal file is in its place'
         with open(str(target), 'w', encoding='utf-8') as handle:
-            handle.write(json.dumps(record, indent=2, sort_keys=True) + '\n')
+            handle.write(json.dumps(portable_values(record), indent=2, sort_keys=True) + '\n')
     except OSError as error:
         return '{} ({})'.format(error.strerror or error, type(error).__name__)
     return None

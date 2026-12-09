@@ -2920,8 +2920,86 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
     result['your_files'] = personal_items(previous.moved, retire_edited, retire_added)
     result['vip_machine'] = vip_machine_step(root, kit, dry_run)
     result['retired_routine_refs'] = audit_routine_skills(root)
+    if not dry_run and (counts['updated'] > 0 or counts['added'] > 0):
+        dc_topup = _check_daily_check_reads_needed(root)
+        if dc_topup:
+            result['daily_check_reads_needed'] = dc_topup
     result['message'] = _summary(result, current, kit, dry_run)
     return result
+
+
+def _find_today_daily_check_plan(root, now_utc=None):
+    """Caiman 0.5.7: return YYYY-MM-DD of today's Daily Check plan.json under Reports/daily-check/, or None."""
+    dc_base = root / 'Reports' / 'daily-check'
+    if not dc_base.is_dir() or dc_base.is_symlink():
+        return None
+    now = now_utc or dt.datetime.now(dt.timezone.utc)
+    today_utc = now.date()
+    today_local = dt.date.today() if now_utc is None else today_utc
+    recent_cutoff = now.timestamp() - 18 * 3600.0
+    candidates = []
+    try:
+        entries = sorted(dc_base.iterdir(), key=lambda p: p.name, reverse=True)
+    except OSError:
+        return None
+    for entry in entries:
+        name = entry.name
+        if len(name) != 10 or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', name):
+            continue
+        try:
+            d = dt.date.fromisoformat(name)
+        except ValueError:
+            continue
+        plan_p = entry / 'plan.json'
+        if entry.is_symlink() or not entry.is_dir() or plan_p.is_symlink() or not plan_p.is_file():
+            continue
+        if d in (today_local, today_utc):
+            return name
+        if abs((d - today_local).days) <= 1 or abs((d - today_utc).days) <= 1:
+            try:
+                if plan_p.stat().st_mtime >= recent_cutoff:
+                    candidates.append(name)
+            except OSError:
+                pass
+    return candidates[0] if candidates else None
+
+
+def _check_daily_check_reads_needed(root, now_utc=None):
+    """Caiman 0.5.7: after a real kit update, if today's Daily Check already has a plan.json,
+    run a strictly read-only `DAILY_CHECK.py plan --dry-run` (bounded timeout) to surface any
+    additional reads needed on the updated kit without touching Reports/ or failing the install."""
+    dc_script = root / 'DAILY_CHECK.py'
+    if not dc_script.is_file() or dc_script.is_symlink():
+        return None
+    plan_day = _find_today_daily_check_plan(root, now_utc=now_utc)
+    if not plan_day:
+        return None
+    try:
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        proc = subprocess.run(
+            [sys.executable, '-B', str(dc_script), 'plan', '--dry-run',
+             '--project-root', str(root), '--date', plan_day],
+            capture_output=True, text=True, env=env, cwd=str(root), timeout=25,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    to_make = data.get('to_make')
+    if not isinstance(to_make, int) or isinstance(to_make, bool) or to_make <= 0:
+        return None
+    reads = [r.get('read') for r in (data.get('reads_to_make') or []) if isinstance(r, dict) and r.get('read')]
+    return {
+        'date': plan_day,
+        'count': to_make,
+        'reads': reads,
+    }
 
 
 def whole_folders(root, retire, kit_files):
@@ -3896,6 +3974,14 @@ def _summary(result, current, kit, dry_run, already_current=False):
         else:
             lines.append("Next: carry on with the member's request (CLIENT_START.py), or, if they named none, run "
                          "NEXT_STEP.py from the business folder and give its next step (the handoff's Next).")
+        dc_topup = result.get('daily_check_reads_needed')
+        if isinstance(dc_topup, dict) and isinstance(dc_topup.get('count'), int) and dc_topup['count'] > 0:
+            n_reads = dc_topup['count']
+            lines.append(
+                "Today's Daily Check ({}) needs {} more {} on this kit: run DAILY_CHECK.py plan --project-root \".\".".format(
+                    dc_topup['date'], n_reads, 'read' if n_reads == 1 else 'reads'
+                )
+            )
     return '\n'.join(lines)
 
 
