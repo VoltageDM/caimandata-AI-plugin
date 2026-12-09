@@ -114,6 +114,38 @@ NESTED_MACHINE_DIR = 'Operating Framework/VIP Machine'
 
 MACHINE_FILES = ('engine/vip_machine.py', 'config/brand.json', 'state/workspace.json')
 
+# Cowork / Linux device-bridge sessions mount attached folders under /sessions/<id>/mnt/<name>/...;
+# never emit ephemeral /sessions/<id>/... paths in JSON or CAIMAN STATUS.md (rewrite to $HOME/mnt/<name>/...).
+SESSION_MOUNT = re.compile(r'/sessions/[^/]+/mnt/([^/]+)((?:/[^\s"\']*)?)')
+
+
+def portable_path(path):
+    """Replace ephemeral /sessions/<id>/mnt/<name>/... paths with $HOME/mnt/<name>/..."""
+    text = str(path)
+    if '/sessions/' not in text:
+        return text
+    return SESSION_MOUNT.sub(lambda m: '$HOME/mnt/' + m.group(1) + m.group(2), text)
+
+
+def portable_values(value):
+    if isinstance(value, str):
+        return portable_path(value)
+    if isinstance(value, list):
+        return [portable_values(item) for item in value]
+    if isinstance(value, tuple):
+        return [portable_values(item) for item in value]
+    if isinstance(value, dict):
+        return {k: portable_values(v) for k, v in value.items()}
+    return value
+
+
+def home_expanded(value):
+    """Expand a leading $HOME or ${HOME} to the active user home directory."""
+    if not isinstance(value, str):
+        return value
+    match = re.match(r'^\$(?:HOME|\{HOME\})(?=/|$)', value)
+    return os.path.expanduser('~') + value[match.end():] if match else value
+
 
 def machine_folder(root):
     """(folder, name) of the business's VIP Machine: the usual place, else the older nested one when it is set up.
@@ -249,6 +281,7 @@ def skill_use(folder, now=None, write=True, plugin=None):
     then opened or followed: that takes a session's own record, and is the evaluation still to build. None for a folder with no kit, or one that
     can't be read. Never raises."""
     try:
+        folder = home_expanded(folder) if isinstance(folder, str) else folder
         path = Path(folder) / SKILL_USE_LOG
         if path.is_symlink() or path.parent.is_symlink() or not (Path(folder) / 'CLIENT_START.py').is_file():
             return None
@@ -840,6 +873,7 @@ def write_status(root, text):
     'refused'. The save is the test that Claude can write in the business folder."""
     target = root / STATUS_FILE
     try:
+        text = portable_path(text)
         if target.is_symlink() or (target.exists() and not target.is_file()):
             return False, 'something that is not a normal file is already named {}'.format(STATUS_FILE), 'in-the-way'
         with open(str(target), 'wb') as handle:
@@ -1988,11 +2022,11 @@ def saved_flag_fields(root):
 def flags_only(args):
     """--flags-only: the flag_reports calls for the folder (each brand's, at a workspace), from its saved files, without
     the checks and writing nothing."""
-    root = Path(os.path.abspath(os.path.expanduser(args.project_root.strip())))
+    root = Path(os.path.abspath(os.path.expanduser(home_expanded(args.project_root.strip()))))
     plugin = plugin_version(args.plugin_version)[0]
     folders = workspace_brands(root)
     if not (len(folders) >= 2 or (folders and (root / WORKSPACE_FILE).is_file())):
-        folders = [root]
+        folders = folders if len(folders) == 1 else [root]
     reports = []
     for folder in folders:
         try:
@@ -2012,7 +2046,7 @@ def flags_only(args):
             answer['flag_versions'] = versions
     if not merged or not merged['calls']:
         answer['note'] = 'No line in outputs/flags.md ends with [to send], so there is nothing to send.'
-    return answer
+    return portable_values(answer)
 
 
 # ---------------------------------------------------------------- 4. the connector
@@ -3900,10 +3934,16 @@ def run(args):
 def _run_inner(args, started):
     now = dt.datetime.now().astimezone()
     now_utc = now.astimezone(dt.timezone.utc)
-    root = Path(os.path.abspath(os.path.expanduser(args.project_root.strip())))
+    root = Path(os.path.abspath(os.path.expanduser(home_expanded(args.project_root.strip()))))
     brands = workspace_brands(root)
     if len(brands) >= 2 or (brands and (root / WORKSPACE_FILE).is_file()):
-        return run_workspace(args, root, brands, now)
+        return portable_values(run_workspace(args, root, brands, now))
+    if len(brands) == 1 and not (root / WORKSPACE_FILE).is_file():
+        sub = argparse.Namespace(**vars(args))
+        sub.project_root = str(brands[0])
+        resolved = _run_inner(sub, started)
+        resolved['discovered_from'] = portable_path(root)
+        return portable_values(resolved)
     plugin, plugin_from = plugin_version(args.plugin_version)
     checks = [guarded('python', 'Commands and Python', check_python)]
     if getattr(args, 'unknown_flags', None):
@@ -4054,7 +4094,7 @@ def _run_inner(args, started):
         why = save_result(root, checks, now, plugin, result['status'], outside_record)
         if why:
             result['result_file_error'] = '{} was not saved: {}'.format(RESULT_FILE, why)
-    return result
+    return portable_values(result)
 
 
 RESULT_FILE = '.caiman/setup-check.json'
@@ -4078,6 +4118,7 @@ def save_result(root, checks, now, plugin, status, outside_skills=None):
               'outside_skills': outside_skills}
     target = root / RESULT_FILE
     try:
+        text = portable_path(text)
         if target.is_symlink() or (target.exists() and not target.is_file()):
             return 'something that is not a normal file is in its place'
         with open(str(target), 'w', encoding='utf-8') as handle:
@@ -4105,6 +4146,15 @@ def folder_has_kit(folder):
     return (folder / '.caiman' / 'active-guidance.json').is_file()
 
 
+def is_brand_folder(folder):
+    """True when a subfolder 1-3 levels deep is a brand business folder (kit files, CLIENT_RULES.md, or .caiman/)."""
+    if folder_has_kit(folder):
+        return True
+    if (folder / 'CLIENT_RULES.md').is_file():
+        return True
+    return (folder / '.caiman').is_dir()
+
+
 def workspace_brands(root):
     """The business folders under root, up to three levels down, found as the caiman skill's workspace.py finds them;
     [] when root is itself a business folder (or isn't a folder), and then the check is the usual one."""
@@ -4129,8 +4179,9 @@ def workspace_brands(root):
             if (child.name.startswith('.') or low in ('__pycache__', '__macosx', 'node_modules', 'workspace-runs')
                     or low.startswith(('_previous-kit', '_archive', '_retired')) or 'backup' in low):
                 continue
-            if folder_has_kit(child):
-                if not (low in KIT_COPY_NAMES and not (child / '.caiman').is_dir()):
+            if is_brand_folder(child):
+                if not (low in KIT_COPY_NAMES and not (child / '.caiman').is_dir()
+                        and not (child / 'CLIENT_RULES.md').is_file()):
                     found.append(child)
                 continue
             if depth < WORKSPACE_DEPTH:
@@ -4168,8 +4219,9 @@ def workspaces_further_down(root):
             if (child.name.startswith('.') or low in ('__pycache__', '__macosx', 'node_modules', 'workspace-runs')
                     or low.startswith(('_previous-kit', '_archive', '_retired')) or 'backup' in low):
                 continue
-            if folder_has_kit(child):
-                if not (low in KIT_COPY_NAMES and not (child / '.caiman').is_dir()):
+            if is_brand_folder(child):
+                if not (low in KIT_COPY_NAMES and not (child / '.caiman').is_dir()
+                        and not (child / 'CLIENT_RULES.md').is_file()):
                     parents[child.parent] = parents.get(child.parent, 0) + 1
                 continue
             if depth < FURTHER_DEPTH:
@@ -4421,16 +4473,18 @@ def run_workspace(args, root, folders, now):
 def main(argv=None):
     args = parse_args(argv)
     if args.mark_reauth_done:                       # Caiman 0.3.45
-        root = Path(os.path.abspath(os.path.expanduser(args.project_root.strip())))
+        root = Path(os.path.abspath(os.path.expanduser(home_expanded(args.project_root.strip()))))
         folders = workspace_brands(root) if not (root / 'RELEASE_MANIFEST.json').is_file() else []
-        targets = folders if len(folders) >= 2 or (folders and (root / WORKSPACE_FILE).is_file()) else [root]
+        targets = folders if len(folders) >= 2 or (folders and (root / WORKSPACE_FILE).is_file()) else (
+            folders if len(folders) == 1 else [root]
+        )
         records = []
         for target in targets:
             try:
                 record = mark_reauth_done(target, 'member', no_write=args.no_write)
             except Exception as error:
                 record = {'write_error': '{}: {}'.format(type(error).__name__, one_line(error, 300))}
-            record['business_folder'] = str(target)
+            record['business_folder'] = portable_path(target)
             records.append(record)
         failed = [record for record in records if record.get('write_error')]
         result = {'mark_reauth_done': True, 'folders': records,
@@ -4440,7 +4494,7 @@ def main(argv=None):
                   'next_step': ("The setup check's re-authorization line stops for these folders. Tell the member it's "
                                 'recorded.' if not failed else
                                 "A record couldn't be written (write_error): say so, and the line shows again next session.")}
-        print(json.dumps(result, indent=2, ensure_ascii=True))
+        print(json.dumps(portable_values(result), indent=2, ensure_ascii=True))
         return 0
     if args.flags_only:
         try:
@@ -4449,7 +4503,7 @@ def main(argv=None):
             result = {'flags_only': True, 'error': '{}: {}'.format(type(error).__name__, one_line(error, 400)),
                       'next_step': "The flags to send couldn't be read. Say so, leave the lines [to send], and the "
                                    'setup check at the start of the next session finds them again.'}
-        print(json.dumps(result, indent=2, ensure_ascii=True))
+        print(json.dumps(portable_values(result), indent=2, ensure_ascii=True))
         return 0
     try:
         result = run(args)
@@ -4460,8 +4514,11 @@ def main(argv=None):
                   'next_step': 'setup_check.py stopped before it finished. Say so in your reply, and check the '
                                'business folder by hand from its files (the setup check guide, "Every session").'}
     # said first (0.3.58): the folder wins, then what the workspace holds for every brand (FLAGS F158)
-    side = (workspace_side(os.path.abspath(os.path.expanduser(args.project_root.strip())))
-            if isinstance(getattr(args, 'project_root', None), str) else {})
+    side_target = (result.get('business_folder')
+                   if isinstance(result, dict) and isinstance(result.get('business_folder'), str)
+                   else getattr(args, 'project_root', None))
+    side = (workspace_side(os.path.abspath(os.path.expanduser(home_expanded(side_target.strip()))))
+            if isinstance(side_target, str) else {})
     # then the routing step (0.3.59, FLAGS F193), after the workspace's own words: the owner's page is still said first
     route = route_first(result)
     try:
@@ -4473,7 +4530,7 @@ def main(argv=None):
         if isinstance(result, dict) and isinstance(result.get('business_folder'), str) else None
     if used:
         route['skill_use'] = used       # Caiman 0.3.59 (FLAGS F197): did the last sessions here start from their skills
-    print(json.dumps({'folder_wins': FOLDER_WINS, **side, 'route_first': route, **result}, indent=2,
+    print(json.dumps(portable_values({'folder_wins': FOLDER_WINS, **side, 'route_first': route, **result}), indent=2,
                      ensure_ascii=True))
     return 0
 

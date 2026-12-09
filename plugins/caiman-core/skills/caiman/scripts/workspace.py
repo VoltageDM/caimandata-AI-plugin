@@ -640,7 +640,16 @@ def too_many_folders_words(root):
     return ("{} holds more folders than Claude searches for business folders (it stopped after looking at {:,}), so it "
             "looks like a home, Documents or Dropbox folder rather than a workspace. Nothing was changed. Open the folder "
             "that holds your brands' business folders (each brand's own folder, side by side) as the workspace, or give "
-            "that folder with --workspace.".format(root, DISCOVER_MAX_FOLDERS))
+            "that folder with --workspace.".format(portable_path(root), DISCOVER_MAX_FOLDERS))
+
+
+def is_brand_folder(folder):
+    """True when a subfolder 1-3 levels deep is a brand business folder (kit files, CLIENT_RULES.md, or .caiman/)."""
+    if has_kit(folder):
+        return True
+    if (folder / 'CLIENT_RULES.md').is_file():
+        return True
+    return (folder / '.caiman').is_dir()
 
 
 def discover(root):
@@ -668,8 +677,9 @@ def discover(root):
                 if why and has_kit(child):
                     skipped.append({'folder': rel(root, child), 'why': why})
                 continue
-            if has_kit(child):
-                if child.name.lower() in KIT_COPY_NAMES and not (child / '.caiman').is_dir():
+            if is_brand_folder(child):
+                if (child.name.lower() in KIT_COPY_NAMES and not (child / '.caiman').is_dir()
+                        and not (child / 'CLIENT_RULES.md').is_file()):
                     skipped.append({'folder': rel(root, child), 'why': 'an unpacked kit, not a business folder'})
                     continue
                 found.append(child)
@@ -705,8 +715,9 @@ def deeper_business_folders(root):
                 return
             if skip_reason(child.name) is not None:
                 continue
-            if has_kit(child):
-                if not (child.name.lower() in KIT_COPY_NAMES and not (child / '.caiman').is_dir()):
+            if is_brand_folder(child):
+                if not (child.name.lower() in KIT_COPY_NAMES and not (child / '.caiman').is_dir()
+                        and not (child / 'CLIENT_RULES.md').is_file()):
                     key = rel(root, child.parent)
                     parents[key] = parents.get(key, 0) + 1
                 continue
@@ -723,7 +734,7 @@ def deeper_words(root, deeper):
     places = names(['{} ({})'.format(item['folder'], plural(item['brands'], 'business folder')) for item in deeper[:3]])
     return ("There's no business folder within three levels of {}, but there are some further down: {}. Open the folder "
             'that holds the brand folders ({}) as the workspace, or use it as --workspace. Never install a kit in this '
-            'folder for that.'.format(root, places, root / deeper[0]['folder']))
+            'folder for that.'.format(portable_path(root), places, portable_path(root / deeper[0]['folder'])))
 
 
 def rel(root, path):
@@ -1034,6 +1045,7 @@ def scan(root, plugin):
 # $HOME/mnt/<folder name>, with $HOME a /sessions/<session id> folder that changes every session. A path written for a later
 # session or a scheduled task uses $HOME (Caiman 0.3.24): /sessions/<id>/mnt/<name>/... won't exist on the task's next run.
 SESSION_MOUNT = re.compile(r'^/sessions/[^/]+/mnt/([^/]+)((?:/.*)?)$')
+SESSION_MOUNT_TEXT = re.compile(r'/sessions/[^/]+/mnt/([^/]+)((?:/[^\s"\']*)?)')
 
 
 def portable_path(path):
@@ -1041,7 +1053,23 @@ def portable_path(path):
     mounted for this session (/sessions/<id>/mnt/<name>/...), else the path as it is."""
     text = str(path)
     match = SESSION_MOUNT.match(text) if text.startswith('/sessions/') else None
-    return '$HOME/mnt/' + match.group(1) + match.group(2) if match else text
+    if match:
+        return '$HOME/mnt/' + match.group(1) + match.group(2)
+    if '/sessions/' in text:
+        return SESSION_MOUNT_TEXT.sub(lambda m: '$HOME/mnt/' + m.group(1) + m.group(2), text)
+    return text
+
+
+def portable_values(value):
+    if isinstance(value, str):
+        return portable_path(value)
+    if isinstance(value, list):
+        return [portable_values(item) for item in value]
+    if isinstance(value, tuple):
+        return [portable_values(item) for item in value]
+    if isinstance(value, dict):
+        return {k: portable_values(v) for k, v in value.items()}
+    return value
 
 
 # Caiman 0.3.58 (FLAGS P371): what this script writes in the workspace's own files (WORKSPACE PLAN.json) and every
@@ -1306,7 +1334,7 @@ def cmd_find(args):
         brands, skipped, alerts, saved = current_brands(root, plugin)
     except TooManyFolders as error:
         # A home or Dropbox folder: say where to open the workspace instead of searching it all (Caiman 0.3.17).
-        return {'schema': SCHEMA, 'command': 'find', 'workspace': str(root), 'plugin_version': plugin,
+        return {'schema': SCHEMA, 'command': 'find', 'workspace': portable_path(root), 'plugin_version': plugin,
                 'status': 'too-many-folders', 'is_workspace': False, 'workspace_file': None, 'brands': [], 'deeper': [],
                 'alerts': [], 'skipped': [], 'searched_at_most': DISCOVER_MAX_FOLDERS, 'member_message': str(error)}
     count = len(brands)
@@ -1319,7 +1347,7 @@ def cmd_find(args):
     else:
         message = 'This folder holds {}: {}.'.format(plural(count, 'business folder'), names(
             ['{} ({})'.format(brand['name'], brand['tier_name']) for brand in brands]))
-    return {'schema': SCHEMA, 'command': 'find', 'workspace': str(root), 'plugin_version': plugin,
+    return {'schema': SCHEMA, 'command': 'find', 'workspace': portable_path(root), 'plugin_version': plugin,
             'is_workspace': count >= 2 or saved is not None, 'workspace_file': WORKSPACE_FILE if saved else None,
             'brands': [public(brand) for brand in brands], 'deeper': deeper, 'alerts': alerts, 'skipped': skipped,
             'member_message': message + ('' if not alerts else ' ' + ' '.join(alert['member_line'] for alert in alerts))}
@@ -6432,9 +6460,9 @@ def main(argv=None):
     except WorkspaceError as error:
         print(json.dumps({'schema': SCHEMA, 'command': ' '.join(part for part in (
             args.command, getattr(args, 'run_command', None)) if part), 'status': 'error',
-            'member_message': str(error)}, indent=2, ensure_ascii=True))
+            'member_message': portable_path(error)}, indent=2, ensure_ascii=True))
         return 1
-    print(json.dumps(handed(args.command, result), indent=2, ensure_ascii=True))
+    print(json.dumps(portable_values(handed(args.command, result)), indent=2, ensure_ascii=True))
     return 0
 
 

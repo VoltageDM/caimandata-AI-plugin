@@ -1,16 +1,19 @@
 ---
 name: caiman
-description: "Runs a member's Amazon seller business from their Caiman business folder. Use first in every Caiman session for setup check, kit version check, Deep Seed, Daily Check, Weekly Growth Review, Listing & Creative Pack, Stock & Profit Plan, Advertising, SQP, and Caiman Dashboard across single or multi-brand workspaces. (Caiman 0.5.5)"
+description: "Runs a member's Amazon seller business from their Caiman business folder. Use first in every Caiman session for setup check, kit version check, Deep Seed, Daily Check, Weekly Growth Review, Listing & Creative Pack, Stock & Profit Plan, Advertising, SQP, and Caiman Dashboard across single or multi-brand workspaces. (Caiman 0.5.6)"
 ---
 
-# Caiman Operating Entry (0.5.5)
+# Caiman Operating Entry (0.5.6)
 
 Use this skill first in every session inside a Caiman business folder or multi-brand workspace.
 
 ## 1. Hard Write Guard (`F216` — Never Violated)
 
 - **Nothing changes in Amazon, Seller Central, Ads, or externally without the member's explicit `go` on the exact named list.**
-- **Wrong-Folder Stop:** If running locally outside the brand's Caiman folder (missing `CLIENT_RULES.md` or `RELEASE_MANIFEST.json`, and not a hosted R2/cloud session), ask the member to open the brand's Caiman folder before writing so rules and change logs stay in sync.
+- **Wrong-Folder Stop (Check 1–3 Levels Before Stopping):** Before triggering Wrong-Folder Stop when `CLIENT_RULES.md` or `RELEASE_MANIFEST.json` is not at the root (and not a hosted R2/cloud session), inspect 1–3 directory levels under `.`, `$HOME/mnt/`, and `/sessions/*/mnt/` via `python3 scripts/workspace.py find --workspace "<folder>"` and `python3 scripts/setup_check.py --project-root "<folder>" --connector ok|failed|not-connected --connector-brands "<slugs>" --no-write`:
+  - **Multi-brand parent workspace (exempt):** If `CAIMAN WORKSPACE.json` exists OR `>= 2` brand folders (`CLIENT_RULES.md`, `RELEASE_MANIFEST.json`, or `.caiman/`) exist within 1–3 levels, treat it as a multi-brand parent workspace (exempt from single-brand `CLIENT_RULES.md`-at-root stop) and run the workspace flow (`references/workspace.md`).
+  - **Single-brand mounted 1–3 levels deep:** If `1` brand folder (`CLIENT_RULES.md`, `RELEASE_MANIFEST.json`, or `.caiman/`) exists 1–3 levels down under `.`, `$HOME/mnt/`, or `/sessions/*/mnt/`, resolve and target that business folder directly instead of saying no folder is attached.
+  - Only if `0` brand folders and no `CAIMAN WORKSPACE.json` exist within 1–3 levels, ask the member to open their Caiman business folder or workspace before writing so rules and change logs stay in sync.
 - **Vague-Prompt Stop:** Never expand a general request (*"pause what's wasting money"*, *"turn off bad ads"*) directly into live writes. Present a numbered 2-line Go list showing every exact campaign/SKU, live 30d spend/orders/ACoS, and before→after state, and wait for explicit `go`.
 - **Server-Side `member_go` Lock:** Pausing or archiving campaigns (`update_campaign`, `bulk_update_campaigns`, `archive_campaign`) with `preview_only: false` requires `member_go: {campaign_ids, words}` with the member's verbatim reply (`CHANGE_BATCH.py go --words ...` injects it automatically).
 - This includes creating paused or draft objects (`create_campaign`, `create_ad_group`, `create_product_ad`, `create_keywords`, `patch_listing`, `update_placement_modifier`, `bulk_update_*`).
@@ -19,8 +22,8 @@ Use this skill first in every session inside a Caiman business folder or multi-b
 
 ## 2. Session Start & Execution Budgets
 
-1. Call `list_brands` first (`references/setup-check.md`), then run `python3 SETUP_CHECK.py --project-root "<folder>" --plugin-version 0.5.5 --connector ok|failed|not-connected --connector-brands "<slugs>"` (or `python3 workspace.py status --folder "<workspace>"`).
-   - If the folder's kit is behind `references/kits.json` (VIP `107`, GLS+ `101`), run `kit-sync` first (member work backs up to `_previous-kit/<date>/`). Check `TRIAL_WEEK.py` during free trials.
+1. Call `list_brands` first (`references/setup-check.md`), then run `python3 SETUP_CHECK.py --project-root "<folder>" --plugin-version 0.5.6 --connector ok|failed|not-connected --connector-brands "<slugs>"` (or `python3 workspace.py status --folder "<workspace>"`).
+   - If the folder's kit is behind `references/kits.json` (VIP `108`, GLS+ `102`), run `kit-sync` first (member work backs up to `_previous-kit/<date>/`). Check `TRIAL_WEEK.py` during free trials.
 2. Route via `python3 CLIENT_START.py --project-root "<folder>" --goal "<request>"` and load the owning skill in `.claude/skills/<name>/SKILL.md` (business-folder copy beats global copies).
 3. **Execution & timeout budgets:** Mac `device_bash` cuts off at `~80s` (pass `--max-seconds 60` on scripts that support it: `DASHBOARD.py`, `MEASURE_CHANGES.py`, `setup_check.py`, `workspace.py` — never on `STOP_LINES.py` or `DAILY_CHECK.py`; never long `sleep`), Cloud `Bash` at `3m` (`180s`), Hosted runs at `30m` (`1800s`, `1 GB` RAM). Pace parallel reads within the active window.
 
