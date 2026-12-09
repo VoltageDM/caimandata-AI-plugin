@@ -105,6 +105,94 @@ MACHINE_DIR = 'VIP Machine'
 MACHINE_TEMPLATE = 'Operating Framework/VIP Machine'
 ROUTINES = (('daily_brief', 'Daily brief'), ('weekly_loop', 'Weekly review'),
             ('dreaming_loop', 'Opportunity review'), ('health_check', 'Health check'))
+ROUTINE_LABELS = dict(ROUTINES)
+TASK_ID_KEYS = ('task_id', 'scheduled_task_id', 'scheduler_task_id', 'trigger_id')
+MAX_ROUTINE_BYTES = 4 * 1024 * 1024
+
+# Caiman 0.5.3 (t1dhz6): canonical V4 -> V5 replacement map covering all 50 retired
+# .claude/skills/* entries in build.py:RETIRED_KIT_PARTS (49 unique skill slugs).
+RETIRED_SKILL_REPLACEMENTS = {
+    'advertising-agent': 'advertising',
+    'alexa-audit': 'listing-copy',
+    'amazon-ab-testing': 'image-aplus',
+    'amazon-listing-optimizer': 'listing-copy',
+    'amazon-url-video-ad': 'video-sbv',
+    'brand-defense-audit': 'advertising',
+    'brand-kit': 'image-aplus',
+    'bulk-bid-optimizer': 'advertising',
+    'canvas-design': 'image-aplus',
+    'consolidate-memory': 'caiman',
+    'dayparting': 'advertising',
+    'fbm-shipment-confirm': 'returns-ops',
+    'higgsfield-generate': 'image-aplus',
+    'higgsfield-marketplace-cards': 'image-aplus',
+    'higgsfield-product-photoshoot': 'image-aplus',
+    'higgsfield-soul-id': 'image-aplus',
+    'human-output-standard': 'operator-output',
+    'image-stack-engine': 'image-aplus',
+    'intent-sbv-builder': 'video-sbv',
+    'inventory-planning': 'stock-profit',
+    'keyword-research': 'advertising',
+    'kw-harvester-negator': 'advertising',
+    'listing-autotune': 'listing-copy',
+    'margin-hunter': 'stock-profit',
+    'market-research': 'sqp-structure',
+    'motion-graphics-promo': 'video-sbv',
+    'ngram-analysis': 'advertising',
+    'okf-bundler': 'caiman',
+    'owned-audience-email': 'operator-output',
+    'pixar-storyboard': 'video-sbv',
+    'ppc-cheat-sheet': 'advertising',
+    'price-point-optimizer': 'pricing-deals',
+    'restock-radar': 'stock-profit',
+    'returns-cash-flow': 'returns-ops',
+    'schedule': 'vip-machine',
+    'search-term-dashboard': 'advertising',
+    'seedance-ugc-ads': 'video-sbv',
+    'self-check': 'operator-output',
+    'skill-creator': 'caiman',
+    'sku-scorecard': 'stock-profit',
+    'sp-campaign-builder': 'advertising',
+    'sqp-ctr-cvr-benchmarker': 'sqp-structure',
+    'traffic-restore': 'advertising',
+    'virtual-bundle-builder': 'returns-ops',
+    'voltage-creative-pipeline': 'image-aplus',
+    'voltage-ppc-master': 'advertising',
+    'voltage-setup': 'caiman',
+    'voltage-weekly-dashboard': 'vip-machine',
+    'weekly-amazon-audit': 'vip-machine',
+}
+RETIRED_SKILL_PATH_ONLY = frozenset(('schedule',))
+# Caiman 0.5.3 (t1dhz6): GLS+ has no .claude/skills/vip-machine; map VIP-only routine skills to the caiman plugin skill.
+GLS_ONLY_RETIRED_OVERRIDES = {
+    'schedule': 'caiman',
+    'voltage-weekly-dashboard': 'caiman',
+    'weekly-amazon-audit': 'caiman',
+}
+_ROUTINE_NON_SKILL_KEYS = frozenset((
+    'trigger', 'mode', 'kind', 'id', 'task_id', 'scheduled_task_id',
+    'scheduler_task_id', 'trigger_id', 'machine_task', 'status',
+    'cadence', 'name', 'slug', 'schema', 'timezone', 'time_zone',
+    'cron', 'frequency', 'day', 'days', 'time', 'type', 'tier',
+))
+_ROUTINE_PATH_KEYS = frozenset(('prompt_file', 'file', 'path', 'script', 'source_file'))
+_ROUTINE_EXPLICIT_SKILL_KEYS = frozenset(('skill', 'skills', 'skill_name', 'retained_skill_name'))
+_RETIRED_SKILL_PATH_RE = re.compile(
+    r'(?:(?:\.claude|\.agents)[/\\]skills|(?:^|[\s"\'`(])skills)[/\\]([a-z0-9][a-z0-9-]*(?:[/\\][^\s"\'`(),;:]*)?)',
+    re.I,
+)
+_RETIRED_SKILL_PHRASE_RE = re.compile(
+    r'(?:\bskill\s*[:=]\s*["\'`]?([a-z0-9][a-z0-9-]*)["\'`]?|["\'`]?([a-z0-9][a-z0-9-]*)["\'`]?\s+skill\b)',
+    re.I,
+)
+_RETIRED_BARE_SLUGS_RE = re.compile(
+    r'(?<![A-Za-z0-9_-])('
+    + '|'.join(re.escape(slug) for slug in sorted(RETIRED_SKILL_REPLACEMENTS, key=len, reverse=True)
+               if slug not in RETIRED_SKILL_PATH_ONLY)
+    + r')(?![A-Za-z0-9_-])',
+    re.I,
+)
+KIND_ROUTINE_REMAP = 'routine files updated at your request'
 
 CLAUDE_FILE = 'CLAUDE.md'
 CLAUDE_MOVED = 'CLAUDE.md as it was before this update'
@@ -2652,6 +2740,7 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
         result.update(status='current', moved=[], claude_md='unchanged', previous_kit_folder=None, your_files=[],
                       retired_files_that_were_edited=[], client_rules=None)
         result['vip_machine'] = vip_machine_step(root, kit, dry_run)
+        result['retired_routine_refs'] = audit_routine_skills(root)
         result['message'] = _summary(result, current, kit, dry_run, already_current=True)
         return result
 
@@ -2830,6 +2919,7 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
                   skills_blocked=blocked, skills_installed=skills_in_place(skill_dirs, blocked))
     result['your_files'] = personal_items(previous.moved, retire_edited, retire_added)
     result['vip_machine'] = vip_machine_step(root, kit, dry_run)
+    result['retired_routine_refs'] = audit_routine_skills(root)
     result['message'] = _summary(result, current, kit, dry_run)
     return result
 
@@ -3066,6 +3156,444 @@ def vip_machine_step(root, kit, dry_run):
     runtime_status = data.get('status')
     status = {'UPDATED': 'updated', 'UP_TO_DATE': 'current', 'NO_MACHINE': 'none'}.get(runtime_status, 'needs_attention')
     return dict(data, status=status, runtime_status=runtime_status, command=command)
+
+
+# ---------------------------------------------------------------- retired skills in approved routines (t1dhz6)
+
+def _rel_path(root, path):
+    try:
+        return Path(path).resolve().relative_to(Path(root).resolve()).as_posix()
+    except (OSError, ValueError):
+        return str(path)
+
+
+def _detect_folder_tier(root, machine=None):
+    """Caiman 0.5.3 (t1dhz6): detect whether a business folder is 'vip' or 'gls-plus' so retired-skill
+    replacements never recommend or write .claude/skills/vip-machine in a GLS+ folder."""
+    root = Path(root).resolve()
+    info = installed_kit(root)
+    tier = norm_tier((info or {}).get('tier'))
+    if tier:
+        return tier
+    for fname, keys in (('RELEASE_MANIFEST.json', ('kit', 'tier')),
+                        ('ENTITLEMENTS.json', ('plan_tier', 'tier', 'plan'))):
+        data = as_dict(read_json(root / fname))
+        for k in keys:
+            t = norm_tier(data.get(k))
+            if t:
+                return t
+    has_vip = (
+        machine is not None
+        or (root / 'GUIDED_SETUP.py').is_file()
+        or (root / '.claude' / 'skills' / 'vip-machine').is_dir()
+        or (root / MACHINE_DIR).is_dir()
+        or (root / 'VIP Machine').is_dir()
+    )
+    has_gls = (
+        (root / 'GLS_GUIDED_SETUP.py').is_file()
+        or (root / 'Manual Operating Framework').is_dir()
+    )
+    if has_gls and not has_vip:
+        return 'gls-plus'
+    if has_vip:
+        return 'vip'
+    return None
+
+
+def _retired_skill_replacement(old_slug, tier=None):
+    if tier == 'gls-plus' and old_slug in GLS_ONLY_RETIRED_OVERRIDES:
+        return GLS_ONLY_RETIRED_OVERRIDES[old_slug]
+    return RETIRED_SKILL_REPLACEMENTS[old_slug]
+
+
+def _find_retired_skills_in_text(text, path_only=False):
+    """Return [(retired_slug, matched_text)] for any retired V4 skill referenced in text."""
+    if not isinstance(text, str) or not text.strip():
+        return []
+    found = {}
+    for match in _RETIRED_SKILL_PATH_RE.finditer(text):
+        tail = match.group(1).replace('\\', '/').rstrip('.,;:')
+        slug = tail.split('/', 1)[0].lower()
+        if slug in RETIRED_SKILL_REPLACEMENTS and slug not in found:
+            found[slug] = match.group(0).strip().lstrip('("\'`')
+    if path_only:
+        return [(slug, found[slug]) for slug in sorted(found)]
+    for match in _RETIRED_SKILL_PHRASE_RE.finditer(text):
+        slug = (match.group(1) or match.group(2) or '').lower()
+        if slug in RETIRED_SKILL_REPLACEMENTS and slug not in found:
+            found[slug] = match.group(0).strip()
+    for match in _RETIRED_BARE_SLUGS_RE.finditer(text):
+        slug = match.group(1).lower()
+        if slug in RETIRED_SKILL_REPLACEMENTS and slug not in found:
+            found[slug] = match.group(1)
+    return [(slug, found[slug]) for slug in sorted(found)]
+
+
+def _resolve_routine_prompt(root, machine, raw_path):
+    """Resolve a routine's prompt_file inside root (or machine), returning Path or None."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return None
+    text = raw_path.strip()
+    text = text.replace('{{CLIENT_PROJECT_ROOT}}', str(root))
+    if machine is not None:
+        text = text.replace('{{MACHINE_ROOT}}', str(machine))
+    if '{{' in text or '}}' in text:
+        return None
+    normalized = text.replace('\\', '/')
+    root_resolved = Path(root).resolve()
+    candidates = []
+    candidate = Path(normalized)
+    if candidate.is_absolute():
+        candidates.append(candidate)
+    else:
+        candidates.append(root_resolved / normalized)
+        if machine is not None:
+            candidates.append(Path(machine).resolve() / normalized)
+    for path in candidates:
+        try:
+            resolved = path.resolve()
+            resolved.relative_to(root_resolved)
+        except (OSError, ValueError):
+            continue
+        if resolved.is_file() and not resolved.is_symlink():
+            try:
+                if resolved.stat().st_size <= MAX_ROUTINE_BYTES:
+                    return resolved
+            except OSError:
+                continue
+    return None
+
+
+def _retired_ref_entry(routine_id, routine_name, source_rel, file_rel, where, old_slug, matched, tier=None):
+    repl = _retired_skill_replacement(old_slug, tier=tier)
+    repl_path = ('.claude/skills/' + repl) if repl not in PLUGIN_OWN_SKILLS else ('plugin skill ' + repl)
+    repl_display = repl_path if repl not in PLUGIN_OWN_SKILLS else ('the {} plugin skill'.format(repl))
+    return {
+        'code': 'retired_skill_in_routine',
+        'routine': routine_id,
+        'routine_name': routine_name,
+        'source_file': source_rel,
+        'file': file_rel,
+        'where': where,
+        'retired_skill': old_slug,
+        'retired_path': '.claude/skills/' + old_slug,
+        'replacement_skill': repl,
+        'replacement_path': repl_path,
+        'matched': matched,
+        'message': (
+            'Routine "{}" ({}, {}) references retired skill "{}" (.claude/skills/{}); '
+            'update it to {} (V5 skill "{}").'
+        ).format(routine_name, file_rel, where, old_slug, old_slug, repl_display, repl),
+    }
+
+
+def audit_routine_skills(root, machine=None):
+    """Caiman 0.5.3 (t1dhz6): scan SCHEDULE_PLAN.json, outputs/schedule/*.json, and custom prompt_files
+    referenced by approved/active routines for any retired V4 .claude/skills/* references. Read-only."""
+    root = Path(root).resolve()
+    if machine is None and (root / MACHINE_DIR).is_dir() and not (root / MACHINE_DIR).is_symlink():
+        machine = root / MACHINE_DIR
+    tier = _detect_folder_tier(root, machine=machine)
+    places = []
+    seen_paths = set()
+
+    def _add_place(path):
+        try:
+            key = str(path.resolve())
+        except OSError:
+            key = str(path)
+        if key not in seen_paths and path.is_file():
+            seen_paths.add(key)
+            places.append(path)
+
+    _add_place(root / 'SCHEDULE_PLAN.json')
+    schedule_dirs = [root / 'outputs' / 'schedule']
+    if machine is not None:
+        schedule_dirs.append(Path(machine) / 'outputs' / 'schedule')
+    for folder in schedule_dirs:
+        if folder.is_dir() and not folder.is_symlink():
+            for path in sorted(folder.glob('*.json')):
+                _add_place(path)
+
+    findings = []
+    seen_keys = set()
+
+    def _record(routine_id, routine_name, source_rel, file_rel, where, old_slug, matched):
+        dedup = (routine_id, file_rel, where, old_slug)
+        if dedup in seen_keys:
+            return
+        seen_keys.add(dedup)
+        findings.append(_retired_ref_entry(routine_id, routine_name, source_rel, file_rel, where, old_slug, matched, tier=tier))
+
+    def _scan_text(routine_id, routine_name, source_rel, file_rel, where, text, path_only=False):
+        for old_slug, matched in _find_retired_skills_in_text(text, path_only=path_only):
+            _record(routine_id, routine_name, source_rel, file_rel, where, old_slug, matched)
+
+    def _scan_skill_field(routine_id, routine_name, source_rel, where, value):
+        items = [value] if isinstance(value, str) else (list(value) if isinstance(value, list) else [])
+        for entry in items:
+            if not isinstance(entry, str):
+                continue
+            clean = entry.strip().replace('\\', '/')
+            low = clean.lower()
+            if low in RETIRED_SKILL_REPLACEMENTS:
+                _record(routine_id, routine_name, source_rel, source_rel, where, low, clean)
+            else:
+                _scan_text(routine_id, routine_name, source_rel, source_rel, where, entry)
+
+    for path in places:
+        plan = read_json(path)
+        if not isinstance(plan, dict):
+            continue
+        source_rel = _rel_path(root, path)
+        in_schedule_dir = path.parent.name == 'schedule' and path.parent.parent.name == 'outputs'
+        approved = plan.get('member_approved') is True or plan.get('client_approved') is True
+        installed = plan.get('installed') is True
+        if isinstance(plan.get('routines'), list):
+            items = [item for item in plan['routines'] if isinstance(item, dict)]
+        elif in_schedule_dir and any(k in plan for k in ('prompt_file', 'scheduled_task', 'runs', 'prompt', 'skill', 'skills')):
+            items = [plan]
+        else:
+            continue
+        for item in items:
+            st = item.get('scheduled_task') if isinstance(item.get('scheduled_task'), dict) else {}
+            has_task = (
+                item.get('installed') is True
+                or any(item.get(key) for key in TASK_ID_KEYS)
+                or any(st.get(key) for key in ('id',) + TASK_ID_KEYS)
+            )
+            enabled = item.get('enabled')
+            if enabled is False and not has_task:
+                continue
+            active = (
+                enabled is True
+                or has_task
+                or (enabled is None and (approved or installed or in_schedule_dir))
+            )
+            if not active:
+                continue
+            routine_id = str(item.get('id') or item.get('machine_task') or path.stem)
+            routine_name = str(item.get('name') or ROUTINE_LABELS.get(routine_id) or routine_id)
+            for field in ('prompt_file', 'runs', 'prompt', 'command', 'what_it_does'):
+                if isinstance(item.get(field), str):
+                    _scan_text(routine_id, routine_name, source_rel, source_rel, field, item[field],
+                               path_only=(field == 'prompt_file'))
+            for field in ('skill', 'skills', 'retained_skill_name', 'skill_name'):
+                if field in item:
+                    _scan_skill_field(routine_id, routine_name, source_rel, field, item.get(field))
+            for field in ('runs', 'prompt', 'command', 'prompt_file', 'name'):
+                if isinstance(st.get(field), str):
+                    _scan_text(routine_id, routine_name, source_rel, source_rel, 'scheduled_task.' + field, st[field],
+                               path_only=(field == 'prompt_file'))
+            for field in ('skill', 'skills', 'retained_skill_name', 'skill_name'):
+                if field in st:
+                    _scan_skill_field(routine_id, routine_name, source_rel, 'scheduled_task.' + field, st.get(field))
+            for raw_prompt in (item.get('prompt_file'), st.get('prompt_file')):
+                resolved = _resolve_routine_prompt(root, machine, raw_prompt)
+                if resolved is None:
+                    continue
+                try:
+                    prompt_text = resolved.read_text(encoding='utf-8', errors='replace')
+                except OSError:
+                    continue
+                prompt_rel = _rel_path(root, resolved)
+                _scan_text(routine_id, routine_name, source_rel, prompt_rel, 'prompt_file_content', prompt_text)
+    return findings
+
+
+def retired_routine_lines(refs):
+    """Plain-English warning lines for retired skill references in approved routines."""
+    if not refs:
+        return []
+    lines = [ref['message'] for ref in refs]
+    lines.append(
+        'Your schedule files were left as they are (nothing was changed or deleted). Update those routines with '
+        'your assistant, or run kit_sync.py remap-routines --folder "<business folder>" after you agree.'
+    )
+    return lines
+
+
+def _remap_text_skills(text, slugs, tier=None, path_only=False):
+    """Safely remap unambiguous V4 kit skill references to V5 kit skills inside text; leaves plugin-only
+    replacements (caiman/kit-sync) unchanged so no nonexistent .claude/skills/<plugin> path is written.
+    When path_only=True (for prompt_file/path-like JSON fields), ONLY rewrites .claude/skills/<old_slug> and
+    .agents/skills/<old_slug> prefixes so local file paths like outputs/schedule/weekly-amazon-audit.md stay intact."""
+    updated = text
+    changed = []
+    for old_slug in sorted(slugs, key=len, reverse=True):
+        if old_slug not in RETIRED_SKILL_REPLACEMENTS:
+            continue
+        repl = _retired_skill_replacement(old_slug, tier=tier)
+        if not repl or repl in PLUGIN_OWN_SKILLS:
+            continue
+        # 1. Always replace .claude/skills/<old_slug> (and .agents/skills/<old_slug>)
+        path_pat = re.compile(
+            r'((?:\.claude|\.agents)[/\\]skills[/\\])' + re.escape(old_slug) + r'(?=(?:[/\\]|$|\s|["\'`),;:]))',
+            re.I,
+        )
+        new_text, count = path_pat.subn(r'\g<1>' + repl, updated)
+        if count:
+            updated = new_text
+            changed.append((old_slug, repl))
+        if path_only:
+            continue
+        # 2. For non-generic slugs (never bare 'schedule' or ambiguous 'skills/schedule'), safely remap skills/<slug> and bare/phrase forms
+        if old_slug not in RETIRED_SKILL_PATH_ONLY:
+            rel_pat = re.compile(
+                r'((?:^|[\s"\'`(])skills[/\\])' + re.escape(old_slug) + r'(?=(?:[/\\]|$|\s|["\'`),;:]))',
+                re.I,
+            )
+            new_text, count = rel_pat.subn(r'\g<1>' + repl, updated)
+            if count:
+                updated = new_text
+                if (old_slug, repl) not in changed:
+                    changed.append((old_slug, repl))
+            bare_pat = re.compile(r'(?<![A-Za-z0-9_-])' + re.escape(old_slug) + r'(?![A-Za-z0-9_-])', re.I)
+            new_text, count = bare_pat.subn(repl, updated)
+            if count:
+                updated = new_text
+                if (old_slug, repl) not in changed:
+                    changed.append((old_slug, repl))
+    return updated, changed
+
+
+def remap_retired_routines(folder, dry_run=False):
+    """Explicit opt-in remap of retired V4 skills in approved member routine files (only after member agrees).
+    Backs up every changed file to _previous-kit/<date>/ before writing UTF-8."""
+    root = Path(folder).expanduser()
+    if not root.is_dir():
+        raise KitSyncError("I can't find the business folder {}. Check the path.".format(root))
+    root = root.resolve()
+    tier = _detect_folder_tier(root)
+    refs = audit_routine_skills(root)
+    if not refs:
+        return {'folder': str(root), 'status': 'current', 'remapped': [], 'manual_review': [],
+                'retired_routine_refs': [], 'previous_kit_folder': None,
+                'message': 'No approved routines reference retired V4 skills. Nothing was changed.'}
+    by_file = {}
+    refs_by_file = {}
+    manual = []
+    manual_seen = set()
+
+    def _add_manual(ref):
+        key = (ref.get('routine'), ref.get('file'), ref.get('where'), ref.get('retired_skill'))
+        if key not in manual_seen:
+            manual_seen.add(key)
+            manual.append(ref)
+
+    for ref in refs:
+        if ref['replacement_skill'] in PLUGIN_OWN_SKILLS:
+            _add_manual(ref)
+        else:
+            by_file.setdefault(ref['file'], set()).add(ref['retired_skill'])
+            refs_by_file.setdefault(ref['file'], []).append(ref)
+    previous = PreviousKit(root, dry_run)
+    remapped = []
+    for rel, slugs in sorted(by_file.items()):
+        target = root / rel
+        if not target.is_file() or target.is_symlink():
+            for ref in refs_by_file.get(rel, ()):
+                _add_manual(ref)
+            continue
+        raw = target.read_text(encoding='utf-8', errors='replace')
+        if target.suffix.lower() == '.json':
+            try:
+                doc = json.loads(raw)
+            except ValueError:
+                for ref in refs_by_file.get(rel, ()):
+                    _add_manual(ref)
+                continue
+            changes_here = []
+
+            def _walk(node, key=None):
+                k_low = str(key).lower() if key is not None else ''
+                if k_low in _ROUTINE_NON_SKILL_KEYS:
+                    return node
+                if isinstance(node, str):
+                    if k_low in _ROUTINE_EXPLICIT_SKILL_KEYS:
+                        low = node.strip().lower()
+                        if low in slugs:
+                            repl = _retired_skill_replacement(low, tier=tier)
+                            if repl not in PLUGIN_OWN_SKILLS:
+                                changes_here.append((low, repl))
+                                return repl
+                        new_s, ch = _remap_text_skills(node, slugs, tier=tier, path_only=False)
+                        changes_here.extend(ch)
+                        return new_s
+                    if k_low in _ROUTINE_PATH_KEYS:
+                        new_s, ch = _remap_text_skills(node, slugs, tier=tier, path_only=True)
+                        changes_here.extend(ch)
+                        return new_s
+                    new_s, ch = _remap_text_skills(node, slugs, tier=tier, path_only=False)
+                    changes_here.extend(ch)
+                    return new_s
+                if isinstance(node, list):
+                    return [_walk(x, key=key) for x in node]
+                if isinstance(node, dict):
+                    return {k: _walk(v, key=k) for k, v in node.items()}
+                return node
+
+            new_doc = _walk(doc)
+            if not changes_here or new_doc == doc:
+                for ref in refs_by_file.get(rel, ()):
+                    _add_manual(ref)
+                continue
+            new_bytes = (json.dumps(new_doc, indent=2, ensure_ascii=False) + '\n').encode('utf-8')
+            dedup_changes = sorted(set(changes_here))
+            changed_slugs = {a for a, _b in dedup_changes}
+            for ref in refs_by_file.get(rel, ()):
+                if ref['retired_skill'] not in changed_slugs:
+                    _add_manual(ref)
+        else:
+            new_text, dedup_changes = _remap_text_skills(raw, slugs, tier=tier, path_only=False)
+            if not dedup_changes or new_text == raw:
+                for ref in refs_by_file.get(rel, ()):
+                    _add_manual(ref)
+                continue
+            new_bytes = new_text.encode('utf-8')
+            remaining_slugs = {slug for slug, _m in _find_retired_skills_in_text(new_text)}
+            for ref in refs_by_file.get(rel, ()):
+                if ref['retired_skill'] in remaining_slugs:
+                    _add_manual(ref)
+        if dry_run:
+            previous.move(rel, KIND_ROUTINE_REMAP)
+        else:
+            replace_member_file(root, rel, new_bytes, previous, KIND_ROUTINE_REMAP)
+        remapped.append({'file': rel, 'changes': [{'from': a, 'to': b} for a, b in dedup_changes],
+                         'saved_at': previous.moved[-1]['moved_to'] if previous.moved else None})
+    remaining_refs = audit_routine_skills(root) if not dry_run else refs
+    if not dry_run:
+        for ref in remaining_refs:
+            _add_manual(ref)
+    lines = []
+    if remapped:
+        verb = 'Would update' if dry_run else 'Updated'
+        lines.append('{} {} routine file(s) (originals kept in {}/):'.format(
+            verb, len(remapped), previous.relative or PREVIOUS_DIR))
+        for item in remapped:
+            pairs = ', '.join('{} -> {}'.format(c['from'], c['to']) for c in item['changes'])
+            lines.append('- {}: {}'.format(item['file'], pairs))
+    if manual:
+        lines.append('Needs manual update (plugin skill replacement or ambiguous reference left untouched):')
+        for ref in manual:
+            lines.append('- ' + ref['message'])
+    if not lines:
+        lines.append('No automatic routine remaps applied.')
+    if dry_run:
+        status = 'planned' if remapped else ('manual_review' if manual else 'current')
+    else:
+        if remapped and not manual:
+            status = 'remapped'
+        elif remapped and manual:
+            status = 'partial'
+        elif manual:
+            status = 'manual_review'
+        else:
+            status = 'current'
+    return {'folder': str(root), 'status': status,
+            'remapped': remapped, 'manual_review': manual,
+            'retired_routine_refs': remaining_refs,
+            'previous_kit_folder': previous.relative, 'message': '\n'.join(lines)}
 
 
 # ---------------------------------------------------------------- the summary
@@ -3318,6 +3846,12 @@ def _summary(result, current, kit, dry_run, already_current=False):
                      'folder.'.format(item['path'], 'the install would leave it' if dry_run else 'I left it',
                                       OLD_SKILLS_FOLDER))
     lines += _machine_lines(result.get('vip_machine'), dry_run)
+    retired_refs = result.get('retired_routine_refs') or []
+    if retired_refs:
+        existing_lines = set(lines)
+        for line in retired_routine_lines(retired_refs):
+            if ('- VIP Machine: ' + line) not in existing_lines and ('- ' + line) not in existing_lines:
+                lines.append('- Warning (retired skill in routine): ' + line)
     if result.get('claude_md', 'unchanged') != 'unchanged':
         saved = next((item['moved_to'] for item in result.get('moved') or [] if item['kind'] == CLAUDE_MOVED), None)
         lines.append('- CLAUDE.md: {}.{}'.format(result['claude_md'], ' The previous version {} kept at {}.'.format(
@@ -3595,6 +4129,9 @@ def kit_status(folder, plugin=None, tier=None):
     leftovers = earlier_kit_leftovers(root, kit_paths) if kit_paths else []
     if verdict == 'current' and (copies['move'] or retired or leftovers):
         advice += ' Running the install again tidies up the old copies listed below.'
+    retired_refs = audit_routine_skills(root)
+    if retired_refs:
+        advice += ' Approved routines still reference retired V4 skills (see warnings below).'
     if side:
         shown = ('release ' + current['release']) if current['release'] else (current['version'] or 'no version')
         kit_line = '{} ({}), installed beside the business files in {} by an older installer'.format(
@@ -3638,11 +4175,14 @@ def kit_status(folder, plugin=None, tier=None):
             lines.append('Routines switched on in the VIP Machine settings: {}. The install keeps a routine on only when '
                          'a schedule the member approved shows it, and switches the others off.'.format(
                              names_in_words(machine['routines_on'])))
+    for line in retired_routine_lines(retired_refs):
+        lines.append('Warning (retired skill in routine): ' + line)
     return {'folder': str(root), 'status': verdict, 'installed': current, 'plugin_tier': want_tier,
             'plugin_version': want_version, 'missing_skills': missing_skills, 'older_skills': older_skills,
             'locked_skills': locked,
             'old_skill_copies': [item['path'] for item in copies['move']],
             'skill_copies_kept': copies['kept'], 'retired_parts': retired, 'earlier_kit_files': leftovers,
+            'retired_routine_refs': retired_refs,
             'vip_machine': machine,
             'skills_folder_access': skills_access, 'message': '\n'.join(lines)}
 
@@ -3788,6 +4328,13 @@ def build_parser():
                        help='The copy to move, for example ".claude/skills/advertising-agent". Repeat for more.')
     aside.add_argument('--dry-run', action='store_true', help='Show what would move without moving anything.')
     _add_common(aside)
+
+    remap = commands.add_parser('remap-routines',
+                                help='Safely remap retired V4 skill references in approved member routines to V5 '
+                                     'skills (backs up originals to _previous-kit/; only after the member agrees).')
+    remap.add_argument('--folder', '--root', '--project-root', dest='folder', required=True, help='The business folder.')
+    remap.add_argument('--dry-run', action='store_true', help='Show what would change without changing anything.')
+    _add_common(remap)
     return parser
 
 
@@ -3813,6 +4360,9 @@ def main(argv=None):
                 raise KitSyncError('--tier must be vip or gls-plus.')
         if args.command == 'move-aside':
             _emit(move_aside(args.folder, args.path, args.dry_run), as_json)
+            return 0
+        if args.command == 'remap-routines':
+            _emit(remap_retired_routines(args.folder, args.dry_run), as_json)
             return 0
         plugin = find_plugin(args.plugin_root)
         if args.command == 'status':

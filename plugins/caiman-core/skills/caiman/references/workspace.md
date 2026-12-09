@@ -38,6 +38,7 @@ Each brand keeps its own business folder, kit, files, and Amazon account. The **
 3. **Close brand & advance:** Save concise brand summary (`task.summary_file`) and structured handoff (`task.handoff_file`), record via `run done`, then fetch the next brand via `run next --run "<run>" --session "<session>"`.
    - **Session lock:** A brand in progress belongs to its active session (`<30m` interactive, `<3h` scheduled/lane). Do not double-work an active brand; use `--take-over` only if the other session stopped, or `--leave` to hand back.
    - **Parallel lanes:** A coordinator can assign specific brands to separate lanes via `run next --run "<run>" --session "<lane>" --brand <brand>`.
+   - **Parallel remote-shell marker guard:** When multiple lanes share a remote shell connection (e.g., `device_bash`), stamp every command with a unique brand/lane marker (e.g., `echo "===LANE:<brand>:<lane>==="`) and discard/re-read any output that does not carry its own marker; verify every brand's final numbers with `DAILY_CHECK.py verify` before presenting the go list.
 4. **Finish:** `run finish --run "<run>" --session "<session>"` writes the combined run note, rebuilds `WORKSPACE PLAN.md` and `WORK IN FLIGHT.md`, and rolls up all pending changes into one numbered `operator-output` brief (`### Bottom Line` 1-screen rollup table, unified `[Brand]` 2-line `### Your Go` cards, `### Decisions`, 1-line `Fresh review:` footer).
 
 ## 5. Workspace Rules, Work in Flight & Report Puller

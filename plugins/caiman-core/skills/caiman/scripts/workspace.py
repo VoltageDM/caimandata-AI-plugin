@@ -3118,7 +3118,7 @@ def changes_read_start(folder, guide):
                                            'here: say so in its summary; its kit needs updating with kit-sync.')}
     argv = [str(program), 'digest', '--project-root', str(folder), '--weeks', '1', '--save']
     return {'start': {'program': python(), 'argv': argv, 'shell': command_line(argv),
-                      'how': ("After due --short and measure --all-due (the step's rules), run it for this brand: it saves "
+                      'how': ("After due --short and measure --all-due --record (the step's rules), run it for this brand: it saves "
                               "outputs/RESULTS <today>.md, the week's results grouped.")}}
 
 

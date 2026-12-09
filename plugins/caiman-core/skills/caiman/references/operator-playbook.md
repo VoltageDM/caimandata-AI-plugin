@@ -60,5 +60,6 @@ You lead the work; the member makes the decisions. Never hand members a menu of 
 | Family grouping or search groups look wrong | Edit `outputs/intent-groups.json` / family map in place, log a line in `CLIENT_RULES.md`, rebuild `DASHBOARD.py`. |
 | Brand opened from another folder/Project | Point to the existing brand folder (1 seller account = 1 folder); never re-seed. |
 | VIP health check times out | Re-run with longer `--time-limit` (slow synced drive, not a failure). |
+| Script / shell timeout budget | Mac `device_bash` cuts off at `~80s`, Cloud `Bash` at `3m`, Hosted runs at `30m` (`1 GB` RAM) — pass `--max-seconds` (e.g. `60` on Mac, `150` on Cloud) on heavy scripts (`DASHBOARD.py`, `CLIENT_START.py`) and avoid long `sleep`. |
 | No ads running yet | Start with listing quality, then Advertising Structure Review for first campaigns. |
 | Launch requested | Follow [launch-cockpit.md](launch-cockpit.md). |
