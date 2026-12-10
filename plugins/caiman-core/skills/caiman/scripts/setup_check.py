@@ -1967,7 +1967,9 @@ def flag_arguments(text, plugin, tier, kit_version, folder, store, runtime=None,
 def flag_reports(root, plugin, tier, kit_version, folder, store, context=None, every=False):
     """The report_flag calls for this folder's lines marked [to send], each with its file and line number (with a note
     when the file couldn't be read), or None when there is nothing to send or say. In order and cut to what goes now
-    (capped_flags, Caiman 0.3.41); every: all of them, with sent_today, for a workspace to order and cut together."""
+    (capped_flags, Caiman 0.3.41); every: all of them, with sent_today, for a workspace to order and cut together.
+    Caiman 0.5.9 (Kit 110 60 stale flags): [to send] lines stamped on an older kit (raised_kit < current_kit) are NOT
+    queued as live pre-approved calls for the current kit; they are held aside under stale_older_kit for manual review."""
     pending, note = pending_flags(root)
     if not pending and not note:
         return None
@@ -1976,15 +1978,35 @@ def flag_reports(root, plugin, tier, kit_version, folder, store, context=None, e
         runtime = runtime_words()
     except Exception:                               # an unknown runtime is left out
         runtime = None
-    calls, notes = [], ['{}: {}'.format(path, note)] if note else []
+    cur_kit = kit_int(kit_version)
+    calls, notes, stale_older = [], ['{}: {}'.format(path, note)] if note else [], []
     for number, text in pending:
+        raised_plugin, raised_kit, _clean_text = raised_on(text, None)
+        if cur_kit is not None and raised_kit is not None and raised_kit < cur_kit:
+            stale_older.append({
+                'file': path, 'line': number, 'raised_kit': raised_kit,
+                'raised_plugin': raised_plugin, 'current_kit': cur_kit,
+                'summary': flag_redact(text, 140),
+            })
+            continue
         said = []                                   # Caiman 0.3.43 (C7): a versions part that couldn't be read
         calls.append({'file': path, 'line': number,
                       'arguments': flag_arguments(text, plugin, tier, kit_version, folder, store, runtime, context, said)})
         notes += ['{} line {}: {}'.format(path, number, item) for item in said]
+    if not calls and not notes:
+        if stale_older:
+            return {'stale_older_kit_count': len(stale_older), 'stale_older_kit': stale_older[:10],
+                    'calls': [], 'batches': [],
+                    'note': ('{} leftover [to send] flag line{} in outputs/flags.md were raised on older kits '
+                             '(before kit {}) and were NOT queued to send automatically; re-verify on the current kit '
+                             'before sending.').format(len(stale_older), '' if len(stale_older) == 1 else 's', cur_kit)}
+        return None
     report = {'tool': FLAG_TOOL, 'then': FLAG_THEN, 'calls': calls}
     if notes:
         report['notes'] = notes
+    if stale_older:
+        report['stale_older_kit_count'] = len(stale_older)
+        report['stale_older_kit'] = stale_older[:10]
     sent = sent_today(root)
     if every:
         report['sent_today'] = sent
@@ -1994,16 +2016,38 @@ def flag_reports(root, plugin, tier, kit_version, folder, store, context=None, e
 
 def merged_flag_reports(reports):
     """One flag_reports answer from several business folders' (a workspace), or None when none has a flag to send or a
-    note."""
-    reports = [item for item in reports if isinstance(item, dict) and (item.get('calls') or item.get('notes'))]
-    if not reports:
+    note. Caiman 0.5.9: older-kit [to send] flags held aside under stale_older_kit never emit FLAG_TOOL / FLAG_THEN."""
+    stale_older = []
+    stale_count = 0
+    for item in reports:
+        if isinstance(item, dict) and item.get('stale_older_kit_count'):
+            stale_count += int(item.get('stale_older_kit_count') or 0)
+            for s in item.get('stale_older_kit') or []:
+                if len(stale_older) < 20:
+                    stale_older.append(s)
+    active = [item for item in reports if isinstance(item, dict) and (item.get('calls') or item.get('notes'))]
+    if not active:
+        if stale_count:
+            return {
+                'stale_older_kit_count': stale_count,
+                'stale_older_kit': stale_older,
+                'calls': [],
+                'batches': [],
+                'note': ('{} leftover [to send] flag line{} across outputs/flags.md were raised on older kits '
+                         'and were NOT queued to send automatically; re-verify on the current kit before sending.'
+                         ).format(stale_count, '' if stale_count == 1 else 's'),
+            }
         return None
-    merged = {'tool': FLAG_TOOL, 'then': FLAG_THEN, 'calls': [call for item in reports for call in item['calls']]}
-    notes = [note for item in reports for note in item.get('notes') or []]
+    merged = {'tool': FLAG_TOOL, 'then': FLAG_THEN, 'calls': [call for item in active for call in item['calls']]}
+    notes = [note for item in active for note in item.get('notes') or []]
     if notes:
         merged['notes'] = notes
     # Caiman 0.3.41 (FLAGS P120): one member's flags across the workspace, in one order and one day's room
-    return capped_flags(merged, sum(item.get('sent_today') or 0 for item in reports))
+    capped = capped_flags(merged, sum(item.get('sent_today') or 0 for item in active))
+    if stale_count:
+        capped['stale_older_kit_count'] = stale_count
+        capped['stale_older_kit'] = stale_older
+    return capped
 
 
 def saved_flag_fields(root):
@@ -2036,7 +2080,10 @@ def flags_only(args):
     merged = merged_flag_reports(reports)
     answer = {'flags_only': True, 'business_folder': str(root), 'plugin_version': plugin}
     if merged:
-        answer['flag_reports'] = merged
+        if merged.get('calls') or merged.get('notes'):
+            answer['flag_reports'] = merged
+        elif merged.get('stale_older_kit_count'):
+            answer['stale_flags_older_kit'] = merged
     if len(folders) == 1:                           # Caiman 0.3.43 (C7): the part each new flag line carries
         try:
             versions = flag_versions(plugin, saved_flag_fields(folders[0])[1])
@@ -2044,8 +2091,11 @@ def flags_only(args):
             versions = None
         if versions:
             answer['flag_versions'] = versions
-    if not merged or not merged['calls']:
-        answer['note'] = 'No line in outputs/flags.md ends with [to send], so there is nothing to send.'
+    if not merged or not merged.get('calls'):
+        if merged and merged.get('stale_older_kit_count') and merged.get('note'):
+            answer['note'] = merged['note']
+        else:
+            answer['note'] = 'No line in outputs/flags.md ends with [to send], so there is nothing to send.'
     return portable_values(answer)
 
 
@@ -4086,7 +4136,10 @@ def _run_inner(args, started):
         except Exception:                           # sending flags never stops the setup check
             flags = None
         if flags:
-            result['flag_reports'] = flags
+            if flags.get('calls') or flags.get('notes'):
+                result['flag_reports'] = flags
+            elif flags.get('stale_older_kit_count'):
+                result['stale_flags_older_kit'] = flags
         try:                                        # Caiman 0.3.43 (C7): the part each new flag line carries
             versions = flag_versions(plugin, kit_number(kit_details.get('kit_version')))
             if versions is None:
@@ -4404,7 +4457,7 @@ def run_workspace(args, root, folders, now):
         report = as_dict(result.get('kit_report'))
         entries = as_dict(report.get('arguments')).get('folders') or []
         reports.extend(entries)
-        flag_lists.append(result.get('flag_reports'))
+        flag_lists.append(result.get('flag_reports') or result.get('stale_flags_older_kit'))
         # Each brand's folder IDs line up with its own entries; a brand without them (it broke) keeps today's fields.
         # Caiman 0.3.62 (FLAGS P451): each brand's fullest entries. Until now the merge took arguments_with_runs, which
         # leaves skill_use out, so a check over several brands never offered arguments_with_skill_use and no workspace
@@ -4467,7 +4520,10 @@ def run_workspace(args, root, folders, now):
         result['kit_report'] = report_call(plugin_version(args.plugin_version)[0], reports, extras)
     flags = merged_flag_reports(flag_lists)         # each brand's own flags, with its own file, ID and store
     if flags:
-        result['flag_reports'] = flags
+        if flags.get('calls') or flags.get('notes'):
+            result['flag_reports'] = flags
+        elif flags.get('stale_older_kit_count'):
+            result['stale_flags_older_kit'] = flags
     if args.no_write:
         result['status_file_note'] = 'not written (--no-write)'
         return result

@@ -1557,6 +1557,16 @@ def setup_step(folder, tier, seconds=SHORT_SECONDS):
 
 
 def results_due(folder, seconds=SHORT_SECONDS):
+    # Caiman 0.5.9: reuse fresh (< 12h) .caiman/measure/due.json before spawning a heavy MEASURE_CHANGES.py subprocess
+    # so `workspace.py status --max-seconds 60` finishes all 12 brands cleanly in seconds.
+    due_cache = Path(folder) / '.caiman' / 'measure' / 'due.json'
+    try:
+        if due_cache.is_file() and not due_cache.is_symlink() and (time.time() - due_cache.stat().st_mtime) < 12 * 3600:
+            cached = read_json(due_cache, 16 * 1024 * 1024)
+            if isinstance(cached, dict) and cached.get('status') == 'ok' and 'due' in cached:
+                return {key: cached.get(key) for key in ('due', 'overdue', 'waiting', 'measured', 'oldest_due_on') if key in cached}, None
+    except OSError:
+        pass
     guide = guide_folder(folder)
     program = guide / 'MEASURE_CHANGES.py'
     if not program.is_file():
@@ -1619,11 +1629,12 @@ def has_business_view(folder):
     return False
 
 
-def brand_status(root, brand, plugin, quick=False):
+def brand_status(root, brand, plugin, quick=False, deadline=None):
     folder = root / brand['folder'] if brand['folder'] != '.' else root
     row = {'id': brand['id'], 'name': brand['name'], 'folder': brand['folder'], 'tier': brand['tier'],
            'tier_name': brand['tier_name'], 'alerts': []}
-    kit, why = (None, 'skipped') if quick else kit_status(folder)
+    over = lambda: deadline is not None and time.monotonic() >= deadline
+    kit, why = (None, 'skipped') if (quick or over()) else kit_status(folder)
     if kit:
         verdict = kit.get('status')
         row['kit'] = {'version': brand.get('kit_version'), 'core_version': brand.get('kit_core_version'),
@@ -1637,7 +1648,7 @@ def brand_status(root, brand, plugin, quick=False):
         row['alerts'].append('kit needs an update')
     elif row['kit']['status'] == 'newer':
         row['alerts'].append('the Caiman plugin needs an update')
-    setup, why = (None, 'skipped') if quick else setup_step(folder, brand['tier'])
+    setup, why = (None, 'skipped') if (quick or over()) else setup_step(folder, brand['tier'])
     row['setup'] = setup or {'code': None, 'summary': None, 'not_checked': why}
     row['deep_seed_done'] = has_business_view(folder)
     row['vip_machine'] = brand['vip_machine']
@@ -1648,7 +1659,7 @@ def brand_status(root, brand, plugin, quick=False):
             row['alerts'].append('VIP Machine health: {}'.format(health['status']))
     closed = last_weekly_close(folder, brand.get('vip_machine_folder'))
     row['last_weekly_close'] = stamp(closed) if closed else None
-    due, why = (None, 'skipped') if quick else results_due(folder)
+    due, why = (None, 'skipped') if (quick or over()) else results_due(folder)
     row['results'] = due or {'not_checked': why}
     if due and due.get('due'):
         row['alerts'].append('{} due'.format(plural(due['due'], 'result')))
@@ -1726,12 +1737,35 @@ def cmd_status(args):
         scope_alerts = brand_scope_alerts(brands)
     limit = getattr(args, 'max_seconds', None)
     deadline = time.monotonic() + max(0.0, float(limit)) if limit is not None else None
-    rows, not_checked = [], []
-    for brand in brands:
-        if deadline is not None and time.monotonic() >= deadline:
-            not_checked.append(brand['name'])
-            continue
-        rows.append(brand_status(root, brand, plugin, args.quick))
+    rows_by_idx, not_checked = {}, []
+    # Caiman 0.5.9: check brands in parallel (PLAN_WORKERS=4) within --max-seconds so 12-brand status completes cleanly.
+    if len(brands) <= 1 or args.quick:
+        for idx, brand in enumerate(brands):
+            if deadline is not None and time.monotonic() >= deadline:
+                not_checked.append(brand['name'])
+                continue
+            rows_by_idx[idx] = brand_status(root, brand, plugin, args.quick)
+    else:
+        workers = min(PLAN_WORKERS, len(brands))
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+        try:
+            fut_to_idx = {pool.submit(brand_status, root, brand, plugin, args.quick, deadline): (idx, brand)
+                          for idx, brand in enumerate(brands)}
+            rem = max(1.0, deadline - time.monotonic()) if deadline is not None else None
+            done_f, pending_f = concurrent.futures.wait(fut_to_idx.keys(), timeout=rem)
+            for fut in done_f:
+                idx, brand = fut_to_idx[fut]
+                try:
+                    rows_by_idx[idx] = fut.result()
+                except Exception:
+                    not_checked.append(brand['name'])
+            for fut in pending_f:
+                idx, brand = fut_to_idx[fut]
+                fut.cancel()
+                not_checked.append(brand['name'])
+        finally:
+            pool.shutdown(wait=False)
+    rows = [rows_by_idx[i] for i in sorted(rows_by_idx)]
     by_id = {brand['id']: brand for brand in brands}
     for alert in alerts + scope_alerts:
         for row in rows:

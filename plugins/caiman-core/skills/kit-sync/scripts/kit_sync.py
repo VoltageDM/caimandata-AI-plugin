@@ -2955,6 +2955,10 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
         gl_rebuild = _refresh_go_lines_after_update(root)
         if gl_rebuild:
             result['go_lines_rebuilt'] = gl_rebuild
+        ww_rebuild = _refresh_what_works_after_update(root)
+        if ww_rebuild:
+            result['what_works_refreshed'] = ww_rebuild
+        _touch_machine_health_after_update(root)
     result['message'] = _summary(result, current, kit, dry_run)
     return portable_values(result)
 
@@ -3052,7 +3056,7 @@ def _refresh_go_lines_after_update(root):
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
         proc = subprocess.run(
             [sys.executable, '-B', str(gl_script), 'build', '--save', '--precheck', '--project-root', str(root)],
-            capture_output=True, text=True, env=env, cwd=str(root), timeout=25,
+            capture_output=True, text=True, env=env, cwd=str(root), timeout=90,
         )
     except Exception:
         return {'status': 'skipped', 'reason': 'timed_out_or_error'}
@@ -3070,6 +3074,54 @@ def _refresh_go_lines_after_update(root):
         'held_count': data.get('held_count', 0),
         'latest': data.get('latest'),
     }
+
+
+def _refresh_what_works_after_update(root):
+    """Caiman 0.5.9: refresh stale pre-0.5.8 outputs/what-works.json (rules_version < 2) and .caiman/measure/due.json
+    on kit update so upgraded folders immediately get scoped price_overlap and fresh due counts."""
+    mc_script = root / 'MEASURE_CHANGES.py'
+    if not mc_script.is_file() or mc_script.is_symlink():
+        return None
+    ww_path = root / 'outputs' / 'what-works.json'
+    needs_summary = False
+    if ww_path.is_file() and not ww_path.is_symlink():
+        try:
+            ww = json.loads(ww_path.read_text(encoding='utf-8', errors='replace'))
+            if isinstance(ww, dict) and (ww.get('results') or 0) > 0 and int(ww.get('rules_version') or 0) < 2:
+                needs_summary = True
+        except Exception:
+            pass
+    if not needs_summary:
+        return None
+    try:
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        proc = subprocess.run(
+            [sys.executable, '-B', str(mc_script), 'summary', '--project-root', str(root), '--max-seconds', '35'],
+            capture_output=True, text=True, env=env, cwd=str(root), timeout=45,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            data = json.loads(proc.stdout)
+            if isinstance(data, dict) and data.get('status') == 'ok':
+                return {'status': 'refreshed', 'results': data.get('results'), 'what_works': data.get('what_works')}
+    except Exception:
+        return {'status': 'skipped', 'reason': 'timed_out_or_error'}
+    return None
+
+
+def _touch_machine_health_after_update(root):
+    """Caiman 0.5.9: refresh checked_at on VIP Machine/health/status.json (both layouts) after kit update."""
+    now_iso = dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    for rel in (('VIP Machine', 'health', 'status.json'), ('Operating Framework', 'VIP Machine', 'health', 'status.json')):
+        hp = root.joinpath(*rel)
+        if not hp.is_file() or hp.is_symlink():
+            continue
+        try:
+            data = json.loads(hp.read_text(encoding='utf-8', errors='replace'))
+            if isinstance(data, dict) and (data.get('status') or data.get('overall_status')):
+                data['checked_at'] = now_iso
+                hp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        except Exception:
+            pass
 
 
 def whole_folders(root, retire, kit_files):

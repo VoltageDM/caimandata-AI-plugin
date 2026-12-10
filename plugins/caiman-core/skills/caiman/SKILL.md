@@ -1,9 +1,9 @@
 ---
 name: caiman
-description: "Runs a member's Amazon seller business from their Caiman business folder. Use first in every Caiman session for setup check, kit version check, Deep Seed, Daily Check, Weekly Growth Review, Listing & Creative Pack, Stock & Profit Plan, Advertising, SQP, and Caiman Dashboard across single or multi-brand workspaces. (Caiman 0.5.8)"
+description: "Runs a member's Amazon seller business from their Caiman business folder. Use first in every Caiman session for setup check, kit version check, Deep Seed, Daily Check, Weekly Growth Review, Listing & Creative Pack, Stock & Profit Plan, Advertising, SQP, and Caiman Dashboard across single or multi-brand workspaces. (Caiman 0.5.9)"
 ---
 
-# Caiman Operating Entry (0.5.8)
+# Caiman Operating Entry (0.5.9)
 
 Use this skill first in every session inside a Caiman business folder or multi-brand workspace.
 
@@ -22,10 +22,10 @@ Use this skill first in every session inside a Caiman business folder or multi-b
 
 ## 2. Session Start & Execution Budgets
 
-1. Call `list_brands` first (`references/setup-check.md`), then run `python3 SETUP_CHECK.py --project-root "<folder>" --plugin-version 0.5.8 --connector ok|failed|not-connected --connector-brands "<slugs>"` (or `python3 workspace.py status --folder "<workspace>"`).
-   - If the folder's kit is behind `references/kits.json` (VIP `110`, GLS+ `104`), run `kit-sync` first (member work backs up to `_previous-kit/<date>/`). Check `TRIAL_WEEK.py` during free trials.
+1. Call `list_brands` first (`references/setup-check.md`), then run `python3 SETUP_CHECK.py --project-root "<folder>" --plugin-version 0.5.9 --connector ok|failed|not-connected --connector-brands "<slugs>"` (or `python3 workspace.py status --folder "<workspace>"`).
+   - If the folder's kit is behind `references/kits.json` (VIP `111`, GLS+ `105`), run `kit-sync` first (member work backs up to `_previous-kit/<date>/`). Check `TRIAL_WEEK.py` during free trials.
 2. Route via `python3 CLIENT_START.py --project-root "<folder>" --goal "<request>"` and load the owning skill in `.claude/skills/<name>/SKILL.md` (business-folder copy beats global copies).
-3. **Execution & timeout budgets:** Mac `device_bash` cuts off at `~80s` (pass `--max-seconds 60` on scripts that support it: `DASHBOARD.py`, `MEASURE_CHANGES.py`, `setup_check.py`, `workspace.py` — never on `STOP_LINES.py` or `DAILY_CHECK.py`; never long `sleep`), Cloud `Bash` at `3m` (`180s`), Hosted runs at `30m` (`1800s`, `1 GB` RAM). Pace parallel reads within the active window.
+3. **Execution & timeout budgets:** Mac `device_bash` cuts off at `~80s` (pass `--max-seconds 60` on scripts that support it: `DASHBOARD.py`, `MEASURE_CHANGES.py`, `STOP_LINES.py check`, `setup_check.py`, `workspace.py` — never on `STOP_LINES.py due` or `DAILY_CHECK.py`; never long `sleep`), Cloud `Bash` at `3m` (`180s`), Hosted runs at `30m` (`1800s`, `1 GB` RAM). Pace parallel reads within the active window.
 
 ## 3. The 11 Caiman Skills Map
 
