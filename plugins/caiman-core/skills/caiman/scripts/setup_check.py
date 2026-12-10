@@ -3790,7 +3790,11 @@ def headline(checks):
 
 
 def overall(checks):
-    statuses = {item['status'] for item in checks}
+    statuses = {
+        item['status']
+        for item in checks
+        if not (item['status'] == ATTENTION and (item.get('details') or {}).get('headline') is False)
+    }
     return PROBLEM if PROBLEM in statuses else (ATTENTION if ATTENTION in statuses else OK)
 
 
@@ -4052,6 +4056,13 @@ def _run_inner(args, started):
               'checks': [{key: item[key] for key in ('id', 'label', 'status', 'member_line', 'member_next',
                                                       'next_step', 'details')} for item in checks],
               'status_file': status_file}
+    due_notes = [
+        item.get('short') or item.get('member_line')
+        for item in checks
+        if item['status'] == ATTENTION and (item.get('details') or {}).get('headline') is False
+    ]
+    if due_notes and result['status'] == OK:
+        result['due'] = '; '.join(str(note).rstrip('.') for note in due_notes if note)
     if getattr(args, 'where', None):
         result['where'] = args.where  # Caiman 0.3.40 (FLAGS F30)
     if _DEADLINE is not None and (_budget_expired() or any(as_dict(c.get('details')).get('time_limited') for c in checks)):
@@ -4175,8 +4186,8 @@ def workspace_brands(root):
             if seen[0] > WORKSPACE_MAX_FOLDERS or ((seen[0] & 63) == 0 and _budget_expired()):
                 return
             low = child.name.lower()
-            if (child.name.startswith('.') or low in ('__pycache__', '__macosx', 'node_modules', 'workspace-runs')
-                    or low.startswith(('_previous-kit', '_archive', '_retired')) or 'backup' in low):
+            if (child.name.startswith('.') or low in ('__pycache__', '__macosx', 'node_modules', 'workspace-runs', '_to_delete', 'to_delete')
+                    or low.startswith(('_previous-kit', '_archive', '_retired', '_to_delete')) or 'backup' in low):
                 continue
             if is_brand_folder(child):
                 if not (low in KIT_COPY_NAMES and not (child / '.caiman').is_dir()
@@ -4215,8 +4226,8 @@ def workspaces_further_down(root):
             if seen[0] > WORKSPACE_MAX_FOLDERS or ((seen[0] & 63) == 0 and _budget_expired()):
                 return
             low = child.name.lower()
-            if (child.name.startswith('.') or low in ('__pycache__', '__macosx', 'node_modules', 'workspace-runs')
-                    or low.startswith(('_previous-kit', '_archive', '_retired')) or 'backup' in low):
+            if (child.name.startswith('.') or low in ('__pycache__', '__macosx', 'node_modules', 'workspace-runs', '_to_delete', 'to_delete')
+                    or low.startswith(('_previous-kit', '_archive', '_retired', '_to_delete')) or 'backup' in low):
                 continue
             if is_brand_folder(child):
                 if not (low in KIT_COPY_NAMES and not (child / '.caiman').is_dir()
@@ -4281,12 +4292,14 @@ def _workspace_left_out(root, folders):
     "Brands left out:" rule line of WORKSPACE RULES.md so excluded brands never pollute the setup-check headline."""
     root = Path(root)
     explicit = set()
-    ws_data = as_dict(read_json(root / 'CAIMAN WORKSPACE.json'))
-    if isinstance(ws_data.get('leave_out'), list):
-        for item in ws_data['leave_out']:
-            tok = re.sub(r'[^a-z0-9]+', '', str(item or '').lower())
-            if tok:
-                explicit.add(tok)
+    for ws_name in ('CAIMAN WORKSPACE.json', 'workspace.json'):
+        ws_data = as_dict(read_json(root / ws_name))
+        for list_key in ('leave_out', 'excluded_brands', 'excluded'):
+            if isinstance(ws_data.get(list_key), list):
+                for item in ws_data[list_key]:
+                    tok = re.sub(r'[^a-z0-9]+', '', str(item or '').lower())
+                    if tok:
+                        explicit.add(tok)
     rules_lines = []
     rules_path = root / WORKSPACE_RULES_FILE
     if rules_path.is_file():
@@ -4294,10 +4307,21 @@ def _workspace_left_out(root, folders):
             text = rules_path.read_text(encoding='utf-8')
         except OSError:
             text = ''
+        in_excluded_section = False
         for line in text.splitlines():
             m = re.match(r'^\s*[-*]\s*(?:\*\*)?Brands\s+left\s+out\s*:(?:\*\*)?\s*(.+)$', line, re.IGNORECASE)
             if m:
                 rules_lines.append(m.group(1).strip())
+                continue
+            hm = re.match(r'^\s*#{1,6}\s+(.+)$', line)
+            if hm:
+                htitle = hm.group(1).strip()
+                in_excluded_section = bool(re.search(r'\b(?:excluded\s+brands?|brands\s+(?:left\s+out|excluded)|left\s+out)\b', htitle, re.IGNORECASE))
+                continue
+            if in_excluded_section:
+                bm = re.match(r'^\s*[-*]\s+(.+)$', line)
+                if bm:
+                    rules_lines.append(bm.group(1).replace('`', '').strip())
     if not explicit and not rules_lines:
         return list(folders), []
     rule_names = set()

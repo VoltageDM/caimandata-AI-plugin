@@ -100,6 +100,34 @@ BLOCKED_ERRNOS = (errno.EACCES, errno.EPERM, errno.EROFS)
 SHARING_ERRORS = (32, 33)
 SKILLS_BY_HAND = 'kit-sync\'s guide, "If the host won\'t let you write in .claude"'
 
+# Ephemeral Cowork / cloud VM session mount path normalization (Caiman 0.5.8, FLAGS.md:2170).
+SESSION_MOUNT = re.compile(r'^/sessions/[^/]+/mnt/([^/]+)((?:/.*)?)$')
+SESSION_MOUNT_TEXT = re.compile(r'/sessions/[^/]+/mnt/([^/]+)((?:/[^\s"\']*)?)')
+
+
+def portable_path(path):
+    """Normalize ephemeral /sessions/<id>/mnt/<name>/... paths to $HOME/mnt/<name>/..."""
+    text = str(path)
+    if '/sessions/' not in text:
+        return text
+    match = SESSION_MOUNT.match(text) if text.startswith('/sessions/') else None
+    if match:
+        return '$HOME/mnt/' + match.group(1) + match.group(2)
+    return SESSION_MOUNT_TEXT.sub(lambda m: '$HOME/mnt/' + m.group(1) + m.group(2), text)
+
+
+def portable_values(value):
+    if isinstance(value, str):
+        return portable_path(value)
+    if isinstance(value, list):
+        return [portable_values(item) for item in value]
+    if isinstance(value, tuple):
+        return [portable_values(item) for item in value]
+    if isinstance(value, dict):
+        return {k: portable_values(v) for k, v in value.items()}
+    return value
+
+
 # The business's VIP Machine and the kit's template of it.
 MACHINE_DIR = 'VIP Machine'
 MACHINE_TEMPLATE = 'Operating Framework/VIP Machine'
@@ -2924,8 +2952,11 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
         dc_topup = _check_daily_check_reads_needed(root)
         if dc_topup:
             result['daily_check_reads_needed'] = dc_topup
+        gl_rebuild = _refresh_go_lines_after_update(root)
+        if gl_rebuild:
+            result['go_lines_rebuilt'] = gl_rebuild
     result['message'] = _summary(result, current, kit, dry_run)
-    return result
+    return portable_values(result)
 
 
 def _find_today_daily_check_plan(root, now_utc=None):
@@ -2999,6 +3030,45 @@ def _check_daily_check_reads_needed(root, now_utc=None):
         'date': plan_day,
         'count': to_make,
         'reads': reads,
+    }
+
+
+def _refresh_go_lines_after_update(root):
+    """Caiman 0.5.8 (FLAGS.md:2150): rebuild outputs/go-lines/latest.json via `GO_LINES.py build --save`
+    after a kit update, guarded so fresh / pre-Deep-Seed folders lacking reports skip cleanly and never
+    fail kit install or update."""
+    gl_script = root / 'GO_LINES.py'
+    if not gl_script.is_file() or gl_script.is_symlink():
+        return None
+    has_reports = (root / 'Reports').is_dir() and (
+        (root / 'Reports' / 'daily-check').is_dir()
+        or (root / 'outputs' / 'stop-line-checks.jsonl').is_file()
+        or (root / 'outputs' / 'go-lines' / 'latest.json').is_file()
+        or (root / 'Reviews' / 'weekly').is_dir()
+    )
+    if not has_reports:
+        return {'status': 'skipped', 'reason': 'no saved reports yet'}
+    try:
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        proc = subprocess.run(
+            [sys.executable, '-B', str(gl_script), 'build', '--save', '--precheck', '--project-root', str(root)],
+            capture_output=True, text=True, env=env, cwd=str(root), timeout=25,
+        )
+    except Exception:
+        return {'status': 'skipped', 'reason': 'timed_out_or_error'}
+    if proc.returncode != 0 or not proc.stdout:
+        return {'status': 'skipped', 'reason': 'no_go_lines_built'}
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get('status') != 'ok':
+        return None
+    return {
+        'status': 'rebuilt',
+        'count': data.get('count', 0),
+        'held_count': data.get('held_count', 0),
+        'latest': data.get('latest'),
     }
 
 
@@ -4263,14 +4333,14 @@ def kit_status(folder, plugin=None, tier=None):
                              names_in_words(machine['routines_on'])))
     for line in retired_routine_lines(retired_refs):
         lines.append('Warning (retired skill in routine): ' + line)
-    return {'folder': str(root), 'status': verdict, 'installed': current, 'plugin_tier': want_tier,
+    return portable_values({'folder': str(root), 'status': verdict, 'installed': current, 'plugin_tier': want_tier,
             'plugin_version': want_version, 'missing_skills': missing_skills, 'older_skills': older_skills,
             'locked_skills': locked,
             'old_skill_copies': [item['path'] for item in copies['move']],
             'skill_copies_kept': copies['kept'], 'retired_parts': retired, 'earlier_kit_files': leftovers,
             'retired_routine_refs': retired_refs,
             'vip_machine': machine,
-            'skills_folder_access': skills_access, 'message': '\n'.join(lines)}
+            'skills_folder_access': skills_access, 'message': '\n'.join(lines)})
 
 
 def skills_not_as_shipped(root, names):
@@ -4425,6 +4495,7 @@ def build_parser():
 
 
 def _emit(result, as_json):
+    result = portable_values(result)
     if as_json:
         print(json.dumps(result, indent=2, default=str))
     else:

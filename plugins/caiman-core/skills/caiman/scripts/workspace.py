@@ -618,6 +618,10 @@ def skip_reason(name):
         return 'an archive'
     if low.startswith('_retired'):
         return 'retired'
+    if low.startswith('_to_delete') or low in ('_to_delete', 'to_delete'):
+        return 'marked for deletion'
+    if low.startswith(('_temp', '_tmp')) or low in ('tmp', 'temp'):
+        return 'temporary folder'
     if 'backup' in low:
         return 'a backup'
     return None
@@ -1228,8 +1232,10 @@ def _parse_left_out_rule_names(rules_lines):
             r'|\(\s*[A-Za-z][A-Za-z .\'-]{0,30},\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}\b'
             r'|\(\s*20\d{2}-\d{2}-\d{2}\b',
             text, maxsplit=1, flags=re.IGNORECASE)[0]
+        # Strip status-only parentheticals like (archived / excluded) before splitting brand lists
+        text = re.sub(r'\(\s*(?:archived|excluded|inactive|left\s+out|retired|ignore[d]?)(?:[^)]*)\)', '', text, flags=re.IGNORECASE)
         for part in re.split(r'[,;()\n/]+|\s+(?:and|or)\s+', text, flags=re.IGNORECASE):
-            cleaned = part.strip(' "\'.-:')
+            cleaned = part.replace('`', '').strip(' "\'.-:')
             if not cleaned:
                 continue
             cleaned = re.sub(
@@ -1243,25 +1249,40 @@ def _parse_left_out_rule_names(rules_lines):
 
 
 def left_out_spec(root):
-    """Caiman 0.4.1 (FLAGS P495): brands excluded from workspace runs, plans, status and setup checks. Reads both
-    CAIMAN WORKSPACE.json's optional `leave_out` list (names, IDs, folders or slugs) and any "Brands left out:" rule
-    line in WORKSPACE RULES.md (e.g. "- **Brands left out:** Brand A, Brand B (Owner, Nov 28, 2026)")."""
+    """Caiman 0.4.1 (FLAGS P495): brands excluded from workspace runs, plans, status and setup checks. Reads
+    CAIMAN WORKSPACE.json / workspace.json (`leave_out`, `excluded_brands`, `excluded`), any "Brands left out:" rule
+    line in WORKSPACE RULES.md, and any "## Excluded brands" / "## Left out" section bullets."""
     root = Path(root)
     explicit = set()
-    saved = as_dict(read_json(root / WORKSPACE_FILE))
-    raw_list = saved.get('leave_out') if isinstance(saved, dict) else None
-    if isinstance(raw_list, list):
-        for item in raw_list:
-            key = name_key(item)
-            if key:
-                explicit.add(key)
+    for ws_name in (WORKSPACE_FILE, 'workspace.json'):
+        saved = as_dict(read_json(root / ws_name))
+        if not isinstance(saved, dict):
+            continue
+        for list_key in ('leave_out', 'excluded_brands', 'excluded'):
+            raw_list = saved.get(list_key)
+            if isinstance(raw_list, list):
+                for item in raw_list:
+                    key = name_key(item)
+                    if key:
+                        explicit.add(key)
     rules_lines = []
     rules_path = root / 'WORKSPACE RULES.md'
     text = read_text(rules_path) if rules_path.is_file() else ''
+    in_excluded_section = False
     for line in (text or '').splitlines():
         m = re.match(r'^\s*[-*]\s*(?:\*\*)?Brands\s+left\s+out\s*:(?:\*\*)?\s*(.+)$', line, re.IGNORECASE)
         if m:
             rules_lines.append(m.group(1).strip())
+            continue
+        hm = re.match(r'^\s*#{1,6}\s+(.+)$', line)
+        if hm:
+            htitle = hm.group(1).strip()
+            in_excluded_section = bool(re.search(r'\b(?:excluded\s+brands?|brands\s+(?:left\s+out|excluded)|left\s+out)\b', htitle, re.IGNORECASE))
+            continue
+        if in_excluded_section:
+            bm = re.match(r'^\s*[-*]\s+(.+)$', line)
+            if bm:
+                rules_lines.append(bm.group(1).replace('`', '').strip())
     return explicit, _parse_left_out_rule_names(rules_lines)
 
 
@@ -1690,6 +1711,19 @@ def cmd_status(args):
         brands = pick_brands(brands, args.brands)
     else:
         brands, excluded = split_left_out(root, brands)
+    if excluded:
+        excluded_ids = {b['id'] for b in excluded}
+        filtered_alerts = []
+        for alert in alerts:
+            ab = alert.get('brands') or []
+            if ab:
+                kept_ab = [bid for bid in ab if bid not in excluded_ids]
+                if not kept_ab:
+                    continue
+                alert = dict(alert, brands=kept_ab)
+            filtered_alerts.append(alert)
+        alerts = filtered_alerts
+        scope_alerts = brand_scope_alerts(brands)
     limit = getattr(args, 'max_seconds', None)
     deadline = time.monotonic() + max(0.0, float(limit)) if limit is not None else None
     rows, not_checked = [], []
@@ -5828,7 +5862,10 @@ def cmd_update_plan(args):
     root = workspace_root(args.workspace)
     plugin = plugin_version(args.plugin_version)
     brands, skipped, alerts, saved = current_brands(root, plugin)
-    brands = pick_brands(brands, args.brands)
+    if args.brands:
+        brands = pick_brands(brands, args.brands)
+    else:
+        brands, _excluded_up = split_left_out(root, brands)
     program = given_kit_sync(args.kit_sync) if args.kit_sync else kit_sync_program()
     rows = update_rows(root, brands, plugin, program if program and program.is_file() else None,
                        live_kits(getattr(args, 'live_kit', None)))
@@ -5915,7 +5952,10 @@ def cmd_update(args):
         raise WorkspaceError("kit-sync's kit_sync.py isn't next to the caiman skill, so the brands can't be updated from "
                              'here. Pass its path with --kit-sync.')
     brands, skipped, alerts, saved = current_brands(root, plugin)
-    brands = pick_brands(brands, args.brands)
+    if args.brands:
+        brands = pick_brands(brands, args.brands)
+    else:
+        brands, _excluded_up = split_left_out(root, brands)
     duplicates = {item for alert in alerts if alert['code'] == 'same-brand-two-folders' for item in alert['brands']}
     results = []
     for brand in brands:

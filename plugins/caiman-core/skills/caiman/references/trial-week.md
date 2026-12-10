@@ -44,7 +44,7 @@ Every Listing & Creative Pack (plus Deep Seed's close, Weekly Growth Review's `l
 - **Mandatory disclaimer (verbatim wherever CDQ is shown):** *"Caiman's listing score, built on Amazon's published shopping-intent research. Not an Amazon metric."* Never claim it is an Amazon metric or that raising it guarantees rank/sales.
 - **Formula:** `50%` COSMO (15 relations from `.claude/skills/listing-copy/references/cosmo-paper-dimensions.md`, graded `2/1/0/NA` with verbatim copy quotes) + `30%` shopper questions answered (`8–12` questions from reviews -> Q&A -> `question-stubs.md` -> SQP, graded `2/1/0`) + `20%` listing health (`attributes_filled`, `variation_consistent`, `title_attributes_agree`, plus `listing_check.py` limits/claims).
 - **Hard cap:** Any Amazon copy-rule break (guarantees, star ratings, promo/subjective words, links, banned symbols, pesticide/medical claims, competitor brands) caps CDQ at **49**. Bands: **Strong 80+**, **Adequate 50–79**, **Needs Work <50**.
-- **Honest grading:** Grade live and proposed copy (`--label current` vs `--label proposed`) on the exact same rubric and questions. Unchanged content hashes automatically reuse saved grades (`--regrade` forces re-grading).
+- **Honest grading:** Grade live and proposed copy (`--label current` vs `--label proposed`) on the exact same rubric and questions. Unchanged content fingerprints automatically reuse saved grades (`--regrade` forces re-grading).
 - **Commands:**
   ```bash
   python3 "<business folder>/CDQ_SCORE.py" score --project-root "<business folder>" --grades <grades.json> --listing <listing.json> --label current
