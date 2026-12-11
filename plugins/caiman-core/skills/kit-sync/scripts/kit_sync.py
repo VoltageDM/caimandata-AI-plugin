@@ -2958,6 +2958,9 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
         ww_rebuild = _refresh_what_works_after_update(root)
         if ww_rebuild:
             result['what_works_refreshed'] = ww_rebuild
+        fs_sync = _refresh_fact_store_after_update(root)
+        if fs_sync:
+            result['fact_store_synced'] = fs_sync
         _touch_machine_health_after_update(root)
     result['message'] = _summary(result, current, kit, dry_run)
     return portable_values(result)
@@ -3106,6 +3109,38 @@ def _refresh_what_works_after_update(root):
     except Exception:
         return {'status': 'skipped', 'reason': 'timed_out_or_error'}
     return None
+
+
+def _refresh_fact_store_after_update(root):
+    """Caiman 0.6.1: build/sync `.caiman/v6/fact_store.sqlite` (MEMORY journal mode, zero sidecar deletes)
+    on kit update when Reports/ exist so upgraded folders immediately get V6 SQLite speedups."""
+    if os.environ.get('CAIMAN_FACT_STORE', '').strip().lower() in ('0', 'false', 'no', 'off'):
+        return {'status': 'skipped', 'reason': 'disabled_by_env'}
+    if os.environ.get('CAIMAN_SKIP_KIT_SYNC_ETL', '').strip().lower() in ('1', 'true', 'yes', 'on'):
+        return {'status': 'skipped', 'reason': 'skipped_by_env'}
+    etl_script = root / 'FACT_ETL.py'
+    if not etl_script.is_file() or etl_script.is_symlink():
+        return None
+    if not (root / 'Reports').is_dir():
+        return {'status': 'skipped', 'reason': 'no_reports_dir'}
+    try:
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        proc = subprocess.run(
+            [sys.executable, '-B', str(etl_script), 'sync', '--project-root', str(root)],
+            capture_output=True, text=True, env=env, cwd=str(root), timeout=180,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            data = json.loads(proc.stdout)
+            if isinstance(data, dict) and data.get('status') == 'ok':
+                return {
+                    'status': 'synced',
+                    'db_path': data.get('db_path', '.caiman/v6/fact_store.sqlite'),
+                    'files_ingested': data.get('files_ingested', 0),
+                    'files_skipped': data.get('files_skipped', 0),
+                }
+        return {'status': 'skipped', 'reason': f'rc_{proc.returncode}'}
+    except Exception:
+        return {'status': 'skipped', 'reason': 'timed_out_or_error'}
 
 
 def _touch_machine_health_after_update(root):

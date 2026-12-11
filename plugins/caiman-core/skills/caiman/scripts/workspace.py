@@ -3609,10 +3609,48 @@ def due_read_covering(due, code, slug, first, last):
     return min(found, key=lambda item: item[0])[1] if found else None
 
 
+def _read_saved_on_disk(root, entry, read):
+    """Caiman 0.6.1 (L1): True when read['save_as'] is already saved whole (>=2 bytes) inside the brand folder."""
+    save_as = text_value(read.get('save_as')) if isinstance(read, dict) else None
+    if not save_as:
+        return False
+    try:
+        folder = brand_folder(root, entry)
+        target = folder / save_as
+        return target.is_file() and not target.is_symlink() and target.stat().st_size >= 2
+    except Exception:
+        return False
+
+
+def _active_ad_formats_for_brand(root, brand):
+    """Caiman 0.6.1 (L1): ask PRE_PULL_SYNC.py for this brand's active ad formats (['SP'], ['SP','SB'], etc.).
+    Falls back to None (all formats) if PRE_PULL_SYNC is absent or fails."""
+    if root is None:
+        return None
+    try:
+        folder = brand_folder(root, brand)
+        pps = folder / 'PRE_PULL_SYNC.py'
+        if not pps.is_file() or pps.is_symlink():
+            return None
+        import importlib.util as _ilu
+        spec = _ilu.spec_from_file_location('_ws_pre_pull_sync', str(pps))
+        if spec is None or spec.loader is None:
+            return None
+        mod = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        caps = mod.probe_brand_capabilities(folder)
+        fmts = caps.get('active_ad_formats')
+        if isinstance(fmts, list) and fmts:
+            return {str(f).upper() for f in fmts if str(f).strip()}
+    except Exception:
+        return None
+    return None
+
+
 def daily_check_reads(root, brand, moment, deadline=None, more=None):
     """(reads, the account's date they were worked out for, where that date came from): the Advertising Daily Check's
-    campaign reads, one for each ad type, a row for each day, yesterday and the 7 days before it (Caiman 0.3.34). Each
-    is saved in Reports/stop-lines/<date>/ (its save_as), where STOP_LINES.py check finds a read by its dates."""
+    campaign reads, one for each active ad type, a row for each day, yesterday and the 7 days before it (Caiman 0.3.34;
+    capability-gated & disk-aware via PRE_PULL_SYNC in Caiman 0.6.1). Each is saved in Reports/stop-lines/<date>/."""
     slug = text_value(brand.get('slug'))
     due = stop_lines_due(root, brand, deadline)
     if due:
@@ -3622,8 +3660,11 @@ def daily_check_reads(root, brand, moment, deadline=None, more=None):
         source = 'account zone ' + zone if zone else UTC_DATE_WORDS
     last = day - dt.timedelta(days=1)
     first = last - dt.timedelta(days=7)
+    active_fmts = _active_ad_formats_for_brand(root, brand)
     reads = []
     for code, words in ADS_FORMATS:
+        if active_fmts is not None and code not in active_fmts:
+            continue
         name = DAILY_CHECK_READ.format(code.lower())
         same = due_read_covering(due, code, slug, first, last) if due else None
         if same:
@@ -3642,11 +3683,10 @@ def daily_check_reads(root, brand, moment, deadline=None, more=None):
                             ad_product=code, start_date=first.isoformat(), end_date=last.isoformat(), time_unit='DAILY')
             read['save_as'] = '{}/{}/campaign-{}-{}-to-{}.json'.format(STOP_LINES_READS, day.isoformat(), code.lower(),
                                                                        first.isoformat(), last.isoformat())
+        if _read_saved_on_disk(root, brand, read):
+            continue
         reads.append(read)
     if due and more is not None:
-        # Caiman 0.3.56 (FLAGS P324): more (a list) takes the brand's other Ads reads its own STOP_LINES.py due names (its
-        # keywords and targets), each by its own name, so the run asks for them in rounds and records their IDs: the
-        # lead asked for them by hand and handed their IDs to the lanes in a side file
         taken = set(read.get('stop_lines_read') for read in reads if read.get('stop_lines_read'))
         for read in list(due.get('reads') or []) + list(due.get('daily_reads') or []):
             args = read.get('arguments') if isinstance(read, dict) and isinstance(read.get('arguments'), dict) else {}
@@ -3655,13 +3695,16 @@ def daily_check_reads(root, brand, moment, deadline=None, more=None):
                     or args.get('brand_slug') != slug or not text_value(read.get('save_as')) \
                     or (read.get('poll_with') or 'get_ads_report_status') != 'get_ads_report_status':
                 continue
+            cand = {'read': name, 'tool': read['tool'],
+                    'arguments': dict([('brand_slug', slug)] + sorted((key, value) for key, value in args.items()
+                                                                      if key != 'brand_slug')),
+                    'what': text_value(read.get('what')) or "an Ads read the brand's own STOP_LINES.py due names",
+                    'poll_with': 'get_ads_report_status', 'stop_lines_read': name, 'save_as': read.get('save_as'),
+                    'due_read': True}
+            if _read_saved_on_disk(root, brand, cand):
+                continue
             taken.add(name)
-            more.append({'read': name, 'tool': read['tool'],
-                         'arguments': dict([('brand_slug', slug)] + sorted((key, value) for key, value in args.items()
-                                                                           if key != 'brand_slug')),
-                         'what': text_value(read.get('what')) or "an Ads read the brand's own STOP_LINES.py due names",
-                         'poll_with': 'get_ads_report_status', 'stop_lines_read': name, 'save_as': read.get('save_as'),
-                         'due_read': True})
+            more.append(cand)
     return reads, day, source
 
 
@@ -3952,7 +3995,7 @@ def task_reports(root, data, entry, session=None):
     if not plan or not plan.get('reads'):
         return None
     got = as_dict(plan.get('requested'))
-    requested, to_request = [], []
+    requested, to_request, saved = [], [], []
     # due_reads: Caiman 0.3.56 (FLAGS P324); own_reads: the reads a session recorded that the run didn't list (P350)
     for read in list(plan['reads']) + list(plan.get('due_reads') or []) + [
             item for item in plan.get('own_reads') or [] if isinstance(item, dict) and item.get('read')]:
@@ -3960,20 +4003,23 @@ def task_reports(root, data, entry, session=None):
         record = as_dict(got.get(read.get('read')))
         if record.get('status') == 'requested' and record.get('report_ids'):
             requested.append(dict(read, report_ids=list(record['report_ids']), requested_at=record.get('requested_at')))
+        elif _read_saved_on_disk(root, entry, read):
+            saved.append(dict(read, status='saved_on_disk'))
         elif record.get('status') == 'failed':
             to_request.append(dict(read, failed=record.get('note') or 'the request failed'))
         else:
             to_request.append(dict(read))
     record = command_line([str(Path(__file__).resolve()), 'run', 'reports', entry['id'], '--workspace', str(root), '--run',
                            data['name']] + (['--session', session] if session else []) + ['--add', '<read>=<report id>'])
-    # Caiman 0.3.28: each read names the tool it is polled with (Search Query Performance: get_sqp_batch since 0.3.33,
-    # get_report_status in a run started before it). Include own_reads so mixed pollers never collapse to one wrong tool.
     all_poll_reads = list(plan['reads']) + list(plan.get('due_reads') or []) + [
         item for item in plan.get('own_reads') or [] if isinstance(item, dict) and item.get('read')
     ]
-    return {'requested': requested, 'to_request': to_request,
-            'poll_with': poll_tools(all_poll_reads) or "each read's own poll_with",
-            'record': record}
+    out = {'requested': requested, 'to_request': to_request,
+           'poll_with': poll_tools(all_poll_reads) or "each read's own poll_with",
+           'record': record}
+    if saved:
+        out['saved_on_disk'] = saved
+    return out
 
 
 def reports_rule(entry, reports, workflow=None):
@@ -4061,7 +4107,8 @@ def prefetch_block(root, data, session):
                                         '(confirm which listed brand it is first).')})
             continue
         recorded = as_dict(plan.get('requested'))
-        todo = [read for read in plan.get('reads') or [] if read.get('read') not in recorded]
+        todo = [read for read in plan.get('reads') or []
+                if read.get('read') not in recorded and not _read_saved_on_disk(root, entry, read)]
         open_now = sum(1 for record in recorded.values() if as_dict(record).get('status') == 'requested')
         now = todo[:max(0, PREFETCH_OPEN_LIMIT - open_now)]
         if not now:
@@ -4076,7 +4123,8 @@ def prefetch_block(root, data, session):
             item['later'] = [read['read'] for read in todo[len(now):]]
         # Caiman 0.3.56 (FLAGS P324): its own Daily Check's other Ads reads (STOP_LINES.py due's keywords and targets),
         # asked for in rounds of four once the reads above finish, recorded with the same command
-        rounds = [read['read'] for read in plan.get('due_reads') or [] if read.get('read') not in recorded]
+        rounds = [read['read'] for read in plan.get('due_reads') or []
+                  if read.get('read') not in recorded and not _read_saved_on_disk(root, entry, read)]
         if rounds:
             item['next_rounds'] = [rounds[n:n + PREFETCH_OPEN_LIMIT] for n in range(0, len(rounds), PREFETCH_OPEN_LIMIT)]
             first = [part for read in item['next_rounds'][0] for part in ('--add', read + '=<report id>')]
@@ -5128,7 +5176,10 @@ def cmd_run_finish(args):
         answer['still_to_do'] = [{'brand': entry['id'], 'name': entry['name']} for entry in still]
     # Caiman 0.3.57 (FLAGS F149; ours, Nov 23: WORKSPACE PLAN.md was last built Oct 16 and still listed 20 "waiting on you"
     # items from Oct 7 to 15): the plan across the brands is rebuilt by the run that changed it
-    answer['plan'] = rebuild_plan(root, session, getattr(args, 'plugin_version', None))
+    answer['plan'] = rebuild_plan(
+        root, session, getattr(args, 'plugin_version', None),
+        max_seconds=getattr(args, 'max_seconds', None),
+    )
     # Caiman 0.3.58 (FLAGS F158): the one page of work in flight, written again by the run that changed it
     answer['work_in_flight'] = write_flight(root, 'run finish', session, getattr(args, 'plugin_version', None))
     if data['workflow'] in ('advertising-daily-check', 'suite'):
@@ -5143,16 +5194,30 @@ def cmd_run_finish(args):
 PLAN_AT_FINISH_SECONDS = 90         # each brand's NEXT_STEP.py, when a run's finish rebuilds the plan
 
 
-def rebuild_plan(root, session=None, plugin=None):
+def rebuild_plan(root, session=None, plugin=None, max_seconds=None):
     """WORKSPACE PLAN.md and .json rebuilt from every brand's NEXT_STEP.py, as plan does (Caiman 0.3.57, FLAGS F149): run
     finish calls it, so the plan across the brands is never older than the last run. {'file', 'steps', 'waiting',
     'not_planned'}, or {'problem'} when it couldn't be rebuilt (the run is finished either way)."""
     import argparse as _argparse
     try:
+        cap = float(max_seconds) if max_seconds is not None else 55.0
         result = cmd_plan(_argparse.Namespace(workspace=str(root), plugin_version=plugin, brands=None,
-                                              timeout=PLAN_AT_FINISH_SECONDS, per_brand=3, session=session))
+                                              timeout=PLAN_AT_FINISH_SECONDS, per_brand=3,
+                                              max_seconds=cap, session=session))
     except Exception as error:      # the run is finished whatever happens here
         return {'problem': "WORKSPACE PLAN.md couldn't be rebuilt ({}): run plan.".format(one_line(error, 200))}
+    if result.get('status') == 'in_progress':
+        answered = result.get('brands_answered') or []
+        left = result.get('brands_left') or []
+        return {
+            'file': PLAN_MD,
+            'status': 'in_progress',
+            'brands_answered': answered,
+            'brands_left': left,
+            'how_to_continue': result.get('how_to_continue') or 'Run workspace.py plan again to finish rebuilding WORKSPACE PLAN.md.',
+            'words': '{} rebuild in progress ({} answered, {} left within --max-seconds): run workspace.py plan to finish.'.format(
+                PLAN_MD, len(answered), len(left)),
+        }
     return {'file': PLAN_MD, 'steps': len(result.get('steps') or []), 'waiting': len(result.get('waiting_on_member') or []),
             'not_planned': [item.get('brand_name') for item in result.get('not_planned') or []],
             'words': '{} rebuilt: {}, {} waiting on the member.'.format(
@@ -6281,8 +6346,14 @@ def cmd_dashboard(args):
                 entry.update({'status': 'failed', 'note': one_line(
                     data.get('member_message') or failed or err or 'its DASHBOARD.py gave no result', 400)})
             else:
-                entry.update({'status': 'built', 'dashboard_folder': rel(root, Path(data.get('folder') or folder)),
-                              'fallback': rel(root, Path(data['fallback'])) if data.get('fallback') else None,
+                df_raw = Path(data['folder']) if data.get('folder') else folder
+                df_abs = df_raw if df_raw.is_absolute() else (folder / df_raw)
+                fb_abs = None
+                if data.get('fallback'):
+                    fb_raw = Path(data['fallback'])
+                    fb_abs = fb_raw if fb_raw.is_absolute() else (folder / fb_raw)
+                entry.update({'status': 'built', 'dashboard_folder': rel(root, df_abs),
+                              'fallback': rel(root, fb_abs) if fb_abs is not None else None,
                               'missing': len(data.get('missing') or []), 'next_read': data.get('next_read'),
                               'note': one_line(data.get('member_message'), 400)})
                 built.append((brand, folder, program))
@@ -6393,13 +6464,15 @@ def cmd_dashboard(args):
 
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--plugin-version', default=None,
+                        help="The Caiman plugin's version (accepted before or after the subcommand).")
     commands = parser.add_subparsers(dest='command')
 
     def common(sub):
         sub.add_argument('--workspace', '--folder', '--project-root', dest='workspace', default='.',
                          help='The folder that holds the brand folders (default: the current folder).')
-        sub.add_argument('--plugin-version', help="The Caiman plugin's version, for a copy of this file run away from "
-                                                  'the plugin.')
+        sub.add_argument('--plugin-version', default=argparse.SUPPRESS,
+                         help="The Caiman plugin's version, for a copy of this file run away from the plugin.")
         return sub
 
     common(commands.add_parser('find', help='List the business folders here and what each one is.'))
@@ -6474,6 +6547,8 @@ def build_parser():
     finish = common(run_commands.add_parser('finish', help='Write the combined note and close the run.'))
     finish.add_argument('--run')
     finish.add_argument('--partial', action='store_true', help='Finish even though some brands have no result.')
+    finish.add_argument('--max-seconds', type=float, default=55.0,
+                        help='Caiman 0.6.1 (L10): cap plan rebuild at run finish (default 55s) so it stays inside shell limits.')
     finish.add_argument('--session', help=session_help)
     summary = common(commands.add_parser('summary', help='One read-only page across the brands.'))
     summary.add_argument('--brands')

@@ -3311,15 +3311,15 @@ def preflight(root, machine):
     seconds = min(PREFLIGHT_SECONDS + 60 * int((inbox_bytes + GB - 1) // GB), PREFLIGHT_MAX_SECONDS)
     rem = _time_left(float(seconds))
     if rem is not None:
-        if rem <= 2.0:
+        if rem <= 8.0:
             return make_check(
                 'vip_machine', label, ATTENTION,
                 "The VIP Machine's check was skipped because --max-seconds was reached.",
-                next_step='setup_check --max-seconds budget reached before weekly-preflight. Run it with a higher --max-seconds or run: ' + by_hand,
+                next_step='setup_check --max-seconds budget reached before weekly-preflight ({:.0f}s left). Run it with a higher --max-seconds or run: {}'.format(rem, by_hand),
                 member_next="Claude runs the VIP Machine's check on its own with more time.",
                 short="the VIP Machine's check was deferred (--max-seconds)",
-                details={'time_limited': True, 'inbox_bytes': inbox_bytes}), None
-        seconds = max(3, int(rem))
+                details={'time_limited': True, 'inbox_bytes': inbox_bytes, 'seconds_left': round(rem, 1)}), None
+        seconds = max(12, int(rem))
     code, out, err, failed = run_program(command, root, seconds)
     if failed:
         size = ('its feeders/inbox holds {:.1f} GB of past report files, which is why it needs longer; '.format(inbox_bytes / GB)
@@ -4467,25 +4467,39 @@ def run_workspace(args, root, folders, now):
                       or report.get('arguments_with_folder_ids')).get('folders') or []
         with_ids.extend(own if len(own) == len(entries) else
                         [{key: value for key, value in entry.items() if key not in WORKSPACE_KEYS} for entry in entries])
+        chk_by_id = {c.get('id'): c for c in (result.get('checks') or []) if isinstance(c, dict) and c.get('id')}
+        kit_det = as_dict(as_dict(chk_by_id.get('kit')).get('details'))
+        conn_det = as_dict(as_dict(chk_by_id.get('connector')).get('details'))
         brands.append({'name': workspace_brand_name(folder), 'folder': shown, 'business_folder': str(folder),
                        'status': result.get('status'), 'headline': result.get('headline'), 'tier': result.get('tier'),
+                       'kit': kit_det.get('kit') or result.get('tier'),
+                       'kit_version': kit_det.get('kit_version') or kit_det.get('kit_number'),
+                       'core_version': kit_det.get('kit_core_version') or kit_det.get('core_version'),
+                       'connector': (conn_det.get('brand_slug')
+                                     or as_dict(conn_det.get('connections')).get('brand_slug')
+                                     or conn_det.get('status')
+                                     or as_dict(chk_by_id.get('connector')).get('status')),
                        'status_file': result.get('status_file'), 'checks': result.get('checks') or [],
                        'flag_versions': result.get('flag_versions'),    # Caiman 0.3.43 (C7): each brand's own kit
                        'error': result.get('error')})
     statuses = {brand['status'] for brand in brands} | ({outside['status']} if outside else set())
     status = PROBLEM if PROBLEM in statuses else (ATTENTION if ATTENTION in statuses else OK)
-    # a brand counts when its own headline flags something (Caiman 0.3.57's release review: a brand whose only open item
-    # is a line kept out of the headline read "needs attention: Everything's working")
+    total_brands = len(brands) + len(brands_unchecked)
     flagged = [brand for brand in brands if brand['status'] != OK and (brand.get('error') or (brand.get('headline') or '')
                                                                        .strip() != "Everything's working.")]
+    unchecked_note = ('; {} unchecked (--max-seconds: {})'.format(
+        len(brands_unchecked), ', '.join(brands_unchecked[:3])) if brands_unchecked else '')
     if not flagged:
-        line = "Everything's working for all {} brands.".format(len(brands)) if not outside else \
-            'All {} brands are working; {}.'.format(len(brands), outside['short'])
+        if brands_unchecked:
+            line = 'All {} checked of {} brands are working{}.'.format(len(brands), total_brands, unchecked_note)
+        else:
+            line = "Everything's working for all {} brands.".format(len(brands)) if not outside else \
+                'All {} brands are working; {}.'.format(len(brands), outside['short'])
     else:
-        line = '{} of {} brands {}: {}.'.format(len(flagged), len(brands), 'needs attention' if len(flagged) == 1
-                                                else 'need attention', '; '.join(
-                                                    '{}: {}'.format(brand['name'], (brand['headline'] or '').rstrip('.'))
-                                                    for brand in flagged))
+        line = '{} of {} brands {}: {}{}.'.format(len(flagged), total_brands, 'needs attention' if len(flagged) == 1
+                                                  else 'need attention', '; '.join(
+                                                      '{}: {}'.format(brand['name'], (brand['headline'] or '').rstrip('.'))
+                                                      for brand in flagged), unchecked_note)
         if outside:
             line += ' Also: {}.'.format(outside['short'])
     result = {'status': status, 'headline': line, 'checked_at': now.isoformat(), 'workspace': str(root),
