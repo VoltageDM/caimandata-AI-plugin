@@ -1,9 +1,9 @@
 ---
 name: caiman
-description: "Runs a member's Amazon seller business from their Caiman V6 business folder using the per-brand SQLite Fact Store. Use first in every Caiman session for setup check, kit version check, Deep Seed, Daily Check, Weekly Growth Review, Listing & Creative Pack, Stock & Profit Plan, Advertising, SQP, and Caiman Dashboard across single or multi-brand workspaces. (Caiman 0.6.1)"
+description: "Runs a member's Amazon seller business from their Caiman V6 business folder using the per-brand SQLite Fact Store. Use first in every Caiman session for setup check, kit version check, Deep Seed, Daily Check, Weekly Growth Review, Listing & Creative Pack, Stock & Profit Plan, Advertising, SQP, and Caiman Dashboard across single or multi-brand workspaces. (Caiman 0.6.2)"
 ---
 
-# Caiman V6 Operating Entry (0.6.1)
+# Caiman V6 Operating Entry (0.6.2)
 
 Use this skill first in every session inside a Caiman business folder or multi-brand workspace.
 
@@ -19,7 +19,7 @@ Use this skill first in every session inside a Caiman business folder or multi-b
 
 ## 2. V6 Fact-Store Pipeline & Session Start
 
-1. Call `list_brands` (`references/setup-check.md`), then run `python3 SETUP_CHECK.py --project-root "<folder>" --plugin-version 0.6.1 --connector ok|failed|not-connected --connector-brands "<slugs>"` (or `python3 scripts/workspace.py status --folder "<workspace>"`). If behind `references/kits.json` (VIP `113`, GLS+ `107`), run `kit-sync` first (backups in `_previous-kit/<date>/`). Check `TRIAL_WEEK.py` on trials.
+1. Call `list_brands` (`references/setup-check.md`), then run `python3 SETUP_CHECK.py --project-root "<folder>" --plugin-version 0.6.2 --connector ok|failed|not-connected --connector-brands "<slugs>"` (or `python3 scripts/workspace.py status --folder "<workspace>"`). If behind `references/kits.json` (VIP `114`, GLS+ `108`), run `kit-sync` first (backups in `_previous-kit/<date>/`). Check `TRIAL_WEEK.py` on trials.
 2. **V6 SQLite Fact Store (default-on):** Run zero-LLM `PRE_PULL_SYNC.py` and `FACT_ETL.py sync` to populate `.caiman/v6/fact_store.sqlite` (set `CAIMAN_FACT_STORE=0` for instant raw-file fallback). Use `sqlite3 -readonly .caiman/v6/fact_store.sqlite` for fast ad-hoc read-only checks alongside deterministic core tools: `DAILY_NUMBERS.py`, `STOP_LINES.py`, `GO_LINES.py`, `CHANGE_BATCH.py`, `PUBLISH_BRIEF.py`, `DAILY_CHECK.py verify`, and `DASHBOARD.py`.
 3. Route via `python3 CLIENT_START.py --project-root "<folder>" --goal "<request>"` and load only the owning skill in `.claude/skills/<name>/SKILL.md` (business-folder copy wins).
 4. **Budgets:** Mac `device_bash` ~80s (`--max-seconds 60` where supported: `DASHBOARD.py`, `MEASURE_CHANGES.py`, `STOP_LINES.py check`, `setup_check.py`, `workspace.py`; never on `STOP_LINES.py due` or `DAILY_CHECK.py`), Cloud `Bash` 3m, Hosted 30m (`1 GB` RAM).
