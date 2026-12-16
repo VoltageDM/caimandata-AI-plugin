@@ -32,8 +32,9 @@ On VIP, an install also brings the business's VIP Machine up to the new kit with
 the kit's RUNTIME_UPDATE.py: replaced machine files are backed up first, and a
 routine that is switched on without a schedule the member approved is switched off.
 
-Downloads use this computer's HTTPS_PROXY / HTTP_PROXY / NO_PROXY settings. A
-checksum is checked only when the Caiman server (or --sha256) provides one.
+Downloads use this computer's HTTPS_PROXY / HTTP_PROXY / NO_PROXY settings. The
+server or --sha256 can supply a checksum for the zip. A kit with a file manifest
+also has its contents checked before any files are moved.
 
 Standard-library Python 3.8+ in one file. The same program ships inside every kit
 as "Install tools/install_kit.py", so a kit on the member's computer can update
@@ -42,13 +43,16 @@ itself.
 from __future__ import annotations
 
 import argparse
+from contextvars import ContextVar
 import datetime as dt
 import errno
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
+import shlex
 import shutil
 import socket
 import ssl
@@ -56,6 +60,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -341,6 +346,9 @@ SHIPPED_RULES_LINES = frozenset((
     'b75306a5552e4ea17c2f2eb056ce5256b9f8d06dcf190a7b6053aafc6365e740',
     'd63092a6afb50f7f141711de9810990e7894af50bb80fa590c72d5742eceb755',
     'eb8c0170cc9345893ca6ef11ef5ade71505be16b169796382f14b9273bcc64a3',
+    # VIP and GLS+ distinguish sellable stock from future supply.
+    '82d4111684e9806b6276842a82b007e7c2d4e382224d01a8a791fda5af91802e',
+    '60ab97774dec07be506a9fa50279c8d90c8cc08ffe1146fae7fd8347ff4276b5',
 ))
 
 # What happened to each item that was moved into _previous-kit (the "kind" in results).
@@ -1029,7 +1037,8 @@ def skill_is_current(root, name, kit_files, known=None):
             continue
         path = root / rel
         try:
-            if path.is_symlink() or not path.is_file() or path.stat().st_size != len(data) or path.read_bytes() != data:
+            st = os.lstat(str(path))
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size != len(data) or path.read_bytes() != data:
                 return False
         except OSError:
             return False
@@ -1060,16 +1069,21 @@ def write_new(path, data):
 
 
 def put_bookkeeping(path, data, history):
-    """Write a small .caiman bookkeeping file. An older copy is renamed into history first."""
+    """Keep the prior pointer readable until the replacement is fully written."""
     if exists(path):
-        try:
-            if path.read_bytes() == data:
-                return False
-        except OSError:
-            pass
-        history.mkdir(parents=True, exist_ok=True)
-        os.rename(path, unique_path(history / '{}-{}{}'.format(path.stem, stamp(), path.suffix)))
-    write_new(path, data)
+        if path.is_symlink():
+            raise KitSyncError("The installation record is a link. I didn't change it.")
+        prior = path.read_bytes()
+        if prior == data:
+            return False
+        write_new(unique_path(history / '{}-{}{}'.format(path.stem, stamp(), path.suffix)), prior)
+    staged = path.with_name('.' + path.name + '-' + uuid.uuid4().hex + '.tmp')
+    try:
+        write_new(staged, data)
+        os.replace(staged, path)
+    except OSError:
+        _discard(staged)
+        raise
     return True
 
 
@@ -1117,16 +1131,24 @@ def tree_digest(entries):
 def skill_folder_entries(folder):
     """(relative path, SHA-256) for every file in a skill folder, or None if it holds links or is huge."""
     entries = []
-    for path in sorted(folder.rglob('*')):
-        rel = path.relative_to(folder).as_posix()
-        if is_junk(rel):
-            continue
-        if path.is_symlink():
-            return None
-        if path.is_file():
-            entries.append((rel, sha256_file(path)))
-            if len(entries) > MAX_SKILL_COPY_FILES:
+    stack = [('', str(folder))]
+    while stack:
+        rel_dir, cur = stack.pop()
+        with os.scandir(cur) as it:
+            children = sorted(it, key=lambda e: e.name)
+        for entry in children:
+            rel = f'{rel_dir}/{entry.name}' if rel_dir else entry.name
+            if is_junk(rel):
+                continue
+            if entry.is_symlink():
                 return None
+            if entry.is_dir(follow_symlinks=False):
+                stack.append((rel, entry.path))
+            elif entry.is_file(follow_symlinks=False):
+                entries.append((rel, sha256_file(Path(entry.path))))
+                if len(entries) > MAX_SKILL_COPY_FILES:
+                    return None
+    entries.sort(key=lambda item: tuple(item[0].split('/')))
     return entries
 
 
@@ -1287,7 +1309,17 @@ def old_skills_folder(root, retire, kit_files, left):
         if is_junk(child.name) or rel in kit_files or rel in covered:
             continue
         if child.is_dir() and not child.is_symlink():
-            inside = [p.relative_to(root).as_posix() for p in child.rglob('*') if p.is_file() or p.is_symlink()]
+            inside = []
+            stack = [(child.name, str(child))]
+            while stack:
+                p_rel, cur = stack.pop()
+                with os.scandir(cur) as it:
+                    for e in it:
+                        r = f'{p_rel}/{e.name}'
+                        if e.is_symlink() or not e.is_dir(follow_symlinks=False):
+                            inside.append(f'{OLD_SKILLS_FOLDER}/{r}')
+                        else:
+                            stack.append((r, e.path))
             if inside and all(item in covered or is_junk(item) for item in inside):
                 continue                              # already retired through an install record
             names = {child.name}
@@ -1378,13 +1410,38 @@ def side_by_side_kit(root, pointer):
     return None
 
 
+def legacy_refresh(root, pointer):
+    """Older Core wrote the install record before the refresh, with no pending
+    flag. Its last step rebuilds existing Go lists, which now identify their
+    inputs. Only infer interrupted work where the kit can do that rebuild."""
+    if (pointer.get('refresh_pending') or pointer.get('refresh_completed')
+            or pointer.get('guidance_relative') != '.' or not as_dict(pointer.get('install_record')).get('path')):
+        return None
+    latest = root / 'outputs/go-lines/latest.json'
+    if (not (root / 'Reports').is_dir() or not latest.is_file() or latest.is_symlink()
+            or not (root / 'GO_LINES.py').is_file() or (root / 'GO_LINES.py').is_symlink()):
+        return None
+    saved = read_json(latest)
+    if (not isinstance(saved, dict) or saved.get('go_inputs_sha256')
+            or not _supports_flag(root, 'GO_LINES.py', 'go_inputs_sha256')):
+        return None
+    return dict(refresh_pending=True, refresh_step='legacy_upgrade',
+                refresh_prerequisite='The saved Go list predates the kit refresh. Repeat the install with '
+                'Install tools/install_kit.py from the new kit archive, even if the older plugin says it is current.')
+
+
 def installed_kit(root):
     """What kit, if any, is already in the business folder."""
     pointer = as_dict(read_json(root / '.caiman' / 'active-guidance.json'))
+    pointer.update(legacy_refresh(root, pointer) or {})
     present, tier, version, release = _kit_facts(root, pointer)
     result = {'present': present, 'tier': tier, 'version': version, 'release': release,
               'core_version': core_version_of(as_dict(read_json(root / 'RELEASE_MANIFEST.json'))) if present else None,
               'layout': 'in-folder' if present else None, 'guide': '.' if present else None}
+    if pointer.get('refresh_pending') is True:
+        result['refresh_pending'] = pointer.get('refresh_step') or 'refresh'
+        if pointer.get('refresh_prerequisite'):
+            result['prerequisite'] = pointer['refresh_prerequisite']
     named = pointer.get('guidance_relative')
     if not present or (isinstance(named, str) and named not in ('', '.')):
         side = side_by_side_kit(root, pointer)
@@ -1431,6 +1488,42 @@ def read_kit_zip(zip_path, hint_folder=None):
     except OSError as error:
         raise KitSyncError("I couldn't read {} ({}). If it's in a cloud-synced folder, make it available "
                            "offline or copy it somewhere local first.".format(path.name, error.strerror or error)) from None
+
+
+def _check_archive_files(path, manifest, files):
+    """Check the original zip only. Installed files may contain member edits."""
+    def reject(reason):
+        raise KitSyncError("{} doesn't match its RELEASE_MANIFEST.json ({}). Get a fresh copy of the kit zip "
+                           "and repeat the install. Nothing was changed.".format(path.name, reason))
+
+    declared = as_dict(manifest.get('files'))
+    if not declared:
+        if manifest.get('source_file_count_excluding_manifest'):
+            reject('missing file list')
+        return  # Older kits predate the file manifest.
+    checksums = manifest.get('source_tree_sha256') or any(
+        isinstance(entry, str) or 'sha256' in as_dict(entry) for entry in declared.values())
+    tree = hashlib.sha256()
+    for rel, entry in sorted(declared.items()):
+        digest = entry.get('sha256') if isinstance(entry, dict) else entry
+        size = as_dict(entry).get('bytes')
+        if checksums:
+            if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-fA-F]{64}', digest):
+                reject('invalid checksum for ' + rel)
+            tree.update(rel.encode('utf-8') + b'\0' + bytes.fromhex(digest))
+        if rel == '.gitignore' and rel not in files:
+            continue  # The kit service omits this file from the download.
+        if rel not in files:
+            reject('missing ' + rel)
+        data = files[rel]
+        if (size is not None and size != len(data)) or (checksums and sha256_bytes(data) != digest.lower()):
+            reject('changed ' + rel)
+    if 'source_file_count_excluding_manifest' in manifest:
+        if (manifest['source_file_count_excluding_manifest'] != len(declared)
+                or set(files).difference(declared, {'RELEASE_MANIFEST.json'})):
+            reject('the file list differs')
+        if manifest.get('source_tree_sha256') and tree.hexdigest() != manifest['source_tree_sha256']:
+            reject('the kit revision differs')
 
 
 def _read_kit(archive, path, hint_folder):
@@ -1494,6 +1587,7 @@ def _read_kit(archive, path, hint_folder):
             return {}
 
     manifest = parsed('RELEASE_MANIFEST.json')
+    _check_archive_files(path, manifest, files)
     entitlements = parsed('ENTITLEMENTS.json')
     tier = (norm_tier(manifest.get('kit')) or norm_tier(manifest.get('tier'))
             or norm_tier(entitlements.get('plan_tier')))
@@ -1580,11 +1674,10 @@ ZIP_WHERE = 'on caimandata.ai: Get Caiman, then Advanced, then Download your kit
 def network_setting(host):
     """The Claude setting that lets a Claude session's own workspace reach host, by the names the app shows now
     (Caiman 0.3.48), then the older app's."""
-    return ("allow {0} in Claude's Settings, under Capabilities: under Create and edit files turn on Use the internet "
-            "while making files, then next to Allowed websites click Manage and choose Any website, or add {0} (an "
-            "older Claude app calls these Code execution and file creation, Allow network egress and All domains, and "
-            "there a site saves as soon as you add it; there's no Save button. On a Team or Enterprise plan an owner "
-            "sets it)".format(host))
+    return ("open Claude's Settings > Capabilities > Create and edit files and turn on Use the internet while "
+            "making files. Under Allowed websites > Manage, add {}. Older versions call this Code execution and file "
+            "creation > Allow network egress. On Team or Enterprise, ask the organization owner to allow the site. "
+            "Start a new task with the business folder attached and ask Claude to check Caiman setup again".format(host))
 
 
 def network_message(url, reason):
@@ -1592,18 +1685,16 @@ def network_message(url, reason):
     route = ' through the proxy {} (from HTTPS_PROXY)'.format(proxy) if proxy else ''
     detail = redact(reason)
     host = urllib.parse.urlsplit(url).hostname or DOWNLOAD_HOST
-    tunnel = re.search(r'tunnel connection failed:?\s*(\d{3})', detail, re.I)
-    code = int(tunnel.group(1)) if tunnel else None
+    tunnel = re.search(r'tunnel (?:connection )?failed:?(?: response)?\s*(\d{3})|(\d{3}) from proxy after CONNECT', detail, re.I)
+    code = int(tunnel.group(1) or tunnel.group(2)) if tunnel else None
     if code == 407 or re.search(r'\b407\b', detail):
         return http_message(407, 'Proxy Authentication Required')
-    if code is not None and 400 <= code < 500:
+    if code == 403:
         # The network's proxy refused to connect to the host: a network setting, not the server.
-        return ("The network refused the connection to {} ({}). That's a network setting, not the Caiman server. "
-                "If this ran in Claude (a task in the cloud, or Claude's workspace on your computer), {}, then try "
-                "again straight away (in a new task if it's still refused). If it ran directly on your computer "
-                "(Claude Code), your network or proxy blocks it: ask whoever manages it to allow {}. Either way, the "
-                "kit zip from your Caiman account works instead ({}).".format(host, detail, network_setting(host), host,
-                                                                           ZIP_WHERE))
+        return ("The network proxy refused the connection to {} (HTTP {}). If this ran in Claude's workspace, {}. "
+                "If it ran directly on your computer (Claude Code), ask your network administrator to allow {}. "
+                "You can install from the kit zip ({}). Report downloads still need access.".format(
+                    host, code, network_setting(host), host, ZIP_WHERE))
     if code is not None:
         return ("I couldn't reach the Caiman server{} ({}): the server or the network may be down or slow. Try again "
                 'in a few minutes, or use the kit zip from your Caiman account.'.format(route, detail))
@@ -1618,19 +1709,15 @@ def network_message(url, reason):
     if proxy:
         return ("I couldn't reach the Caiman server through the proxy {} ({}). Check the HTTPS_PROXY setting "
                 "(it may need a user name and password), or use the kit zip from your Caiman account.".format(proxy, detail))
-    return ("I couldn't reach the Caiman server ({}). Check the internet connection. If this computer must use a "
-            "proxy, set HTTPS_PROXY (for example HTTPS_PROXY=http://proxy.example.com:8080) and try again. In a "
-            "Claude session with limited network access, {}. You can also download the kit zip from your Caiman "
-            "account and use it instead.".format(detail, network_setting(host)))
+    return ("I couldn't reach the Caiman server ({}). Check the internet connection and retry the setup check "
+            "from the same workspace. You can also install from the kit zip in your Caiman account.".format(detail))
 
 
 def http_message(code, reason, host=DOWNLOAD_HOST):
     if code in (401, 403):
-        return ('The download was refused (HTTP {}). The link may have expired (links last about two minutes), '
-                "or this membership may not include this kit: get a fresh link with the Caiman connector's "
-                'get_kit_download tool and run the install right away. If this runs in a Claude session whose '
-                "network only allows some sites, the refusal can come from that network instead: {}, or use the "
-                'kit zip from your Caiman account.'.format(code, network_setting(host)))
+        return ('The download was refused (HTTP {}). The link may have expired or this membership may not include '
+                "this kit. Get a fresh link with the Caiman connector's get_kit_download tool and try it right away. "
+                'If still refused, run the setup check with --check-download to test access to {}.'.format(code, host))
     if code in (404, 410):
         return ('The download link has expired or was not found (HTTP {}). Get a fresh link with the Caiman '
                 "connector's get_kit_download tool and run the install right away.".format(code))
@@ -1732,8 +1819,10 @@ def fetch(url, dest, expected_sha256=None, expected_bytes=None, opener=None):
         'User-Agent': 'caiman-kit-sync/' + PROGRAM_VERSION})
     digest, size = hashlib.sha256(), 0
     try:
-        with opener.open(request, timeout=60) as response, open(dest, 'wb') as out:
+        with opener.open(request, timeout=_step_timeout(60)) as response, open(dest, 'wb') as out:
             for chunk in iter(lambda: response.read(1024 * 1024), b''):
+                if not _remaining():
+                    raise TimeoutError('The install budget expired during download.')
                 size += len(chunk)
                 if size > MAX_ZIP_BYTES:
                     raise KitSyncError('The download is far larger than a Caiman kit, so I stopped. Get a fresh '
@@ -1846,7 +1935,7 @@ def without_old_kit_text(text, old_kit_hashes):
     return None
 
 
-def earlier_kit_text_left(root):
+def earlier_kit_text_left(root, recorded=None):
     """True when CLAUDE.md still holds an earlier kit's CLAUDE.md, unchanged, outside the Caiman section.
 
     An update by an older kit-sync can leave it there; the next install replaces it.
@@ -1858,7 +1947,9 @@ def earlier_kit_text_left(root):
     spans = _spans(existing, START_RE, END_RE)
     if not spans:
         return False
-    old_hashes = set(recorded_kit_files(root).get(CLAUDE_FILE) or ()) | set(SHIPPED_CLAUDE_MD)
+    if recorded is None:
+        recorded = recorded_kit_files(root)
+    old_hashes = set(recorded.get(CLAUDE_FILE) or ()) | set(SHIPPED_CLAUDE_MD)
     # Merging the Caiman section with itself changes nothing else, so only earlier kit text would go.
     _merged, how = merge_claude_md(existing, existing[spans[0][0]:spans[0][1]], old_hashes)
     return how.startswith('replaced the previous kit version')
@@ -2354,15 +2445,24 @@ def recorded_kit_files(root):
     return found
 
 
-def manifest_kit_versions(root):
-    """path -> the SHA-256 the installed kit's RELEASE_MANIFEST.json lists for each of its files."""
-    found = {}
+def _manifest_kit_entries(root):
+    """(hashes, sizes) from the installed kit's RELEASE_MANIFEST.json."""
+    hashes, sizes = {}, {}
     for name, info in as_dict(as_dict(read_json(root / 'RELEASE_MANIFEST.json')).get('files')).items():
         rel = clean_rel(name)
-        digest = as_dict(info).get('sha256')
+        info_d = as_dict(info)
+        digest = info_d.get('sha256')
         if rel and isinstance(digest, str) and re.fullmatch(r'[0-9a-fA-F]{64}', digest):
-            found.setdefault(rel, set()).add(digest.lower())
-    return found
+            hashes.setdefault(rel, set()).add(digest.lower())
+            sz = info_d.get('bytes')
+            if isinstance(sz, int) and not isinstance(sz, bool):
+                sizes[rel] = sz
+    return hashes, sizes
+
+
+def manifest_kit_versions(root):
+    """path -> the SHA-256 the installed kit's RELEASE_MANIFEST.json lists for each of its files."""
+    return _manifest_kit_entries(root)[0]
 
 
 def earlier_kit_candidate(rel, kit_paths):
@@ -2384,7 +2484,8 @@ def earlier_kit_leftovers(root, kit_paths):
             continue
         path = root / rel
         try:
-            if path.is_file() and not path.is_symlink() and sha256_file(path) in digests:
+            st = os.lstat(str(path))
+            if not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode) and sha256_file(path) in digests:
                 found.append(rel)
         except OSError:
             pass
@@ -2455,6 +2556,23 @@ def current_note(kit):
             ).format(GENERATED_NOTE_MARKER, kit.label, dt.date.today().isoformat(), PREVIOUS_DIR).encode('utf-8')
 
 
+def _ensure_current_note(root, kit, notes):
+    """A retry can find a new install record but still have the previous kit's guide."""
+    path = root / CURRENT_NOTE
+    if path.is_symlink():
+        notes.append('{} is a link, so I left it as it is.'.format(CURRENT_NOTE))
+        return
+    if path.is_file():
+        text = path.read_text(encoding='utf-8', errors='replace')
+        if not text.startswith(GENERATED_NOTE_MARKER):
+            notes.append('{} has your own notes in it, so I left it as it is.'.format(CURRENT_NOTE))
+            return
+        if ('\n{}, installed '.format(kit.label) in text
+                and '\nGuide folder: . (this business folder)\n' in text):
+            return  # A repeat install should keep the original installation date.
+    put_bookkeeping(path, current_note(kit), root / '.caiman' / 'history')
+
+
 def restore_execute_bits(root, rels):
     """Kit files that ship executable but lost the execute bit get it back (their bytes were already right)."""
     for rel in rels:
@@ -2492,7 +2610,64 @@ def _placed_by_kit_sync(folder, rel, recorded):
     return any(name.startswith(lead) for name in recorded)
 
 
-def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=False, source_label=None):
+_INSTALL_DEADLINE = ContextVar('install_deadline', default=None)
+
+
+def _remaining(limit=None):
+    deadline = _INSTALL_DEADLINE.get()
+    remaining = max(0., deadline - time.monotonic()) if deadline is not None else 60.
+    return remaining if limit is None else min(remaining, limit)
+
+
+def _step_timeout(limit=None):
+    seconds = _remaining(limit)
+    if seconds < .05:
+        raise TimeoutError('Install paused before starting the next step.')
+    return seconds
+
+
+def _child_budget(timeout):
+    # Give the child time to save its own checkpoints before our process timeout.
+    return '{:.3f}'.format(timeout - min(timeout * .15, 3.))
+
+
+_SCRIPT_BYTES_CACHE = {}
+
+
+def _supports_flag(root, script, flag):
+    """Pre-release copies can have the same kit number but different CLI options."""
+    try:
+        path = root / script
+        st = os.stat(str(path))
+        key = (str(path), int(st.st_mtime_ns), int(st.st_size))
+        raw = _SCRIPT_BYTES_CACHE.get(key)
+        if raw is None:
+            if len(_SCRIPT_BYTES_CACHE) >= 32:
+                _SCRIPT_BYTES_CACHE.clear()
+            raw = path.read_bytes()
+            _SCRIPT_BYTES_CACHE[key] = raw
+        return flag.encode('ascii') in raw
+    except OSError:
+        return False
+
+
+def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=False, source_label=None,
+            max_seconds=60, *, started=None):
+    """Budget the entire install. Never interrupt a paired move and replacement."""
+    started = time.monotonic() if started is None else started
+    if not math.isfinite(max_seconds) or max_seconds <= 0:
+        raise KitSyncError('--max-seconds must be a positive number.')
+    token = _INSTALL_DEADLINE.set(started + max_seconds - min(2., max_seconds * .05))
+    try:
+        result = _install(folder, kit, plugin, tier, switch_tier, dry_run, source_label)
+        if result.get('refresh_pending'):
+            result.update(status='partial', partial=True, elapsed_seconds=round(time.monotonic() - started, 2))
+        return result
+    finally:
+        _INSTALL_DEADLINE.reset(token)
+
+
+def _install(folder, kit, plugin, tier, switch_tier, dry_run, source_label):
     root = Path(folder).expanduser()
     if not root.is_dir():
         raise KitSyncError("I can't find the business folder {}. Check the path, or create the folder first "
@@ -2504,9 +2679,21 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
         raise KitSyncError('This zip is the {} kit, but this plugin is {}. Use the {} kit zip{} from the Caiman '
                            'membership downloads.'.format(tier_name(kit.tier), tier_name(want), tier_name(want),
                                                           ' ({})'.format(expected_zip) if expected_zip else ''))
+    # Check this plugin's release against the incoming archive, even on a fresh install.
+    expected = _expected_kit_revision(plugin, kit.tier, kit.core_version, kit.version)
+    if expected:
+        incoming = as_dict(json.loads(kit.files.get('RELEASE_MANIFEST.json', b'{}')))
+        if incoming.get('source_tree_sha256') != expected:
+            raise KitSyncError('This plugin expects a different revision of {}. '
+                               'Use the zip and plugin from the same build. Nothing was changed.'.format(kit.label))
     current = installed_kit(root)
     have_core = parse_version(current.get('core_version') or '')
     new_core = parse_version(kit.core_version or '')
+    if current.get('refresh_pending') and current['tier'] == kit.tier:
+        have_number = str(current.get('version') or '').lstrip('v')
+        new_number = str(kit.version or '').lstrip('v')
+        if have_number.isdecimal() and (not new_number.isdecimal() or int(new_number) < int(have_number)):
+            raise KitSyncError('The unfinished refresh needs kit {} or later. Nothing was changed.'.format(have_number))
     if current['present'] and have_core and (not new_core or new_core < have_core):
         raise KitSyncError("The kit in this business folder goes with Caiman {}, and {} goes with {}, so I didn't "
                            'install it. Nothing in the business folder was changed. Use a kit that goes with Caiman {} '
@@ -2572,26 +2759,36 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
     closed = set() if skills_access != 'ok' else {name for name in skill_dirs
                                                    if skill_folder_access(root / KIT_SKILLS / name) != 'ok'}
     locked = {name for name in closed if not skill_is_current(root, name, kit.files, known)}
-    kit_hashes = {rel: set(hashes) for rel, hashes in known.items()}
-    for rel, data in kit.files.items():
-        if rel.startswith(KIT_SKILLS + '/'):
-            kit_hashes.setdefault(rel, set()).add(sha256_bytes(data))
+    kit_hashes = None
+    verified_unchanged = set()
+    checked_ancestors = set()
     folder_moves = []
     for name in ([] if hidden else [name for name in skill_dirs if name not in closed]):
         rel = KIT_SKILLS + '/' + name
         path = root / rel
-        if not exists(path):
+        try:
+            st = os.lstat(str(path))
+        except OSError:
             continue
-        if path.is_dir() and not path.is_symlink() and (_placed_by_kit_sync(path, rel, recorded)
-                                                        or _kit_copies_only(path, rel, kit_hashes)):
-            continue                                  # placed by kit-sync or Caiman's own copies: file by file below
+        if not stat.S_ISLNK(st.st_mode) and stat.S_ISDIR(st.st_mode):
+            if _placed_by_kit_sync(path, rel, recorded):
+                continue
+            if kit_hashes is None:
+                kit_hashes = {r: set(hashes) for r, hashes in known.items()}
+                for r, data in kit.files.items():
+                    if r.startswith(KIT_SKILLS + '/'):
+                        kit_hashes.setdefault(r, set()).add(sha256_bytes(data))
+            if _kit_copies_only(path, rel, kit_hashes):
+                continue                              # placed by kit-sync or Caiman's own copies: file by file below
         state = copy_state(path, {name})
         kind = KIND_SKILLS if state == 'unchanged' else (KIND_IN_WAY if state == 'link' else KIND_SKILL_CHANGED)
         folder_moves.append((rel, kind))
     moved_folders = tuple(rel + '/' for rel, _ in folder_moves)
 
-    # 1. What the new kit changes.
-    for rel in sorted(kit.files):
+    # 1. Update both ways into the kit first. A cached plugin may still say
+    # "current" while the rest of the files or the learning refresh are pending.
+    startup = {'CLIENT_START.py': 0, 'NEXT_STEP.py': 1}
+    for rel in sorted(kit.files, key=lambda name: (startup.get(name, 2), name)):
         data = kit.files[rel]
         if rel == CLAUDE_FILE or (hidden and in_claude(rel)) or skill_of(rel) in locked:
             continue
@@ -2613,37 +2810,51 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
         parts = rel.split('/')
         for depth in range(1, len(parts)):
             ancestor = '/'.join(parts[:depth])
-            path = root / ancestor
             if ancestor in planned_moves:
                 break
-            if path.is_symlink():
+            if ancestor in checked_ancestors:
+                continue
+            path = root / ancestor
+            try:
+                ast = os.lstat(str(path))
+            except OSError:
+                checked_ancestors.add(ancestor)
+                continue
+            if stat.S_ISLNK(ast.st_mode):
                 raise KitSyncError('"{}" in the business folder is a link to another place, so I stopped before '
                                    'changing anything. Replace the link with a normal folder, then run the install '
                                    'again.'.format(ancestor))
-            if path.exists() and not path.is_dir():
+            if not stat.S_ISDIR(ast.st_mode):
                 changes.append(('move', ancestor, KIND_IN_WAY_FOLDER))
                 planned_moves.add(ancestor)
                 break
+            checked_ancestors.add(ancestor)
         target = root / rel
-        if target.is_symlink() or target.is_dir():
-            changes.append(('move', rel, KIND_IN_WAY))
-            changes.append(('write', rel, data))
-            counts['updated'] += 1
-            counted[rel] = 'updated'
-        elif target.exists():
-            try:
-                same = target.stat().st_size == len(data) and target.read_bytes() == data
-            except OSError:
-                same = False
-            if same:
-                counts['unchanged'] += 1
-                if rel in kit.executables and not os.access(str(target), os.X_OK):
-                    exec_fixes.append(rel)
-            else:
-                changes.append(('move', rel, replaced_kind(rel, target, known)))
+        try:
+            tst = os.lstat(str(target))
+        except OSError:
+            tst = None
+        if tst is not None:
+            if stat.S_ISLNK(tst.st_mode) or stat.S_ISDIR(tst.st_mode):
+                changes.append(('move', rel, KIND_IN_WAY))
                 changes.append(('write', rel, data))
                 counts['updated'] += 1
                 counted[rel] = 'updated'
+            else:
+                try:
+                    same = stat.S_ISREG(tst.st_mode) and tst.st_size == len(data) and target.read_bytes() == data
+                except OSError:
+                    same = False
+                if same:
+                    counts['unchanged'] += 1
+                    verified_unchanged.add(rel)
+                    if rel in kit.executables and not os.access(str(target), os.X_OK):
+                        exec_fixes.append(rel)
+                else:
+                    changes.append(('move', rel, replaced_kind(rel, target, known)))
+                    changes.append(('write', rel, data))
+                    counts['updated'] += 1
+                    counted[rel] = 'updated'
         else:
             changes.append(('write', rel, data))
             counts['added'] += 1
@@ -2750,7 +2961,8 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
     pointer = as_dict(read_json(root / '.caiman' / 'active-guidance.json'))
     same_version = (current['present'] and current['layout'] == 'in-folder' and current['tier'] == kit.tier
                     and current['version'] == kit.version)
-    bookkeeping_ok = pointer.get('guidance_relative') == '.' and (root / '.caiman' / 'workspace-id.json').is_file()
+    bookkeeping_ok = (pointer.get('guidance_relative') == '.' and pointer.get('refresh_step') != 'kit_files'
+                      and (root / '.caiman' / 'workspace-id.json').is_file())
     # Caiman 0.3.51 (the second look): a member's own copy of a blank template that an earlier install moved aside
     own_aside = [{'file': rel, 'copy': found, 'save_as': MEMBER_KEPT_HOMES.get(rel)} for rel, found in
                  ((rel, members_own_aside(root, rel, known, kit.files.get(rel))) for rel in MEMBER_KEPT_SKILL_FILES
@@ -2765,16 +2977,26 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
     if plan_empty and same_version and bookkeeping_ok:
         if not dry_run:
             restore_execute_bits(root, exec_fixes)
+            _ensure_current_note(root, kit, notes)
         result.update(status='current', moved=[], claude_md='unchanged', previous_kit_folder=None, your_files=[],
                       retired_files_that_were_edited=[], client_rules=None)
-        result['vip_machine'] = vip_machine_step(root, kit, dry_run)
         result['retired_routine_refs'] = audit_routine_skills(root)
+        if not dry_run and (current.get('refresh_pending') or _needs_learning_refresh(root)):
+            _finish_install_refresh(root, result, pointer, kit)
+        else:
+            _check_runtime(root, kit, dry_run, result, pointer)
         result['message'] = _summary(result, current, kit, dry_run, already_current=True)
         return result
 
+    if not dry_run and not _remaining():
+        counts.update(added=0, updated=0)
+        result.update(refresh_pending='kit_files', message='Install paused after planning. No files changed. '
+                      'Repeat the same install with more time.')
+        return result
     # 5. Do it. Only renames into _previous-kit and new files: nothing is deleted or overwritten in place.
     #    Changes inside .claude/ come last: if the app refuses one, everything else is already done.
     written = []
+    written_payloads = {}
 
     def apply(action, rel, payload):
         if action == 'move':
@@ -2788,8 +3010,13 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
                 except OSError:
                     pass
         written.append(rel)
+        written_payloads[rel] = payload
 
     try:
+        # A hard stop may occur after the final write, before the install record.
+        # The next run must finish bookkeeping even if every kit file now matches.
+        if not dry_run:
+            _save_refresh_step(root, pointer, 'kit_files')
         for rel in retire:
             if not in_claude(rel):
                 previous.move(rel, KIND_RETIRED_EDITED if rel in retire_edited else KIND_RETIRED)
@@ -2803,6 +3030,17 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
         for action, rel, payload in changes:
             if not in_claude(rel):
                 apply(action, rel, payload)
+                # Keep each move with its write. Check the budget after both
+                # startup scripts so the old plan can't outrank a pending update.
+                between_routes = rel == 'CLIENT_START.py' and 'NEXT_STEP.py' in counted
+                if action == 'write' and not dry_run and not between_routes and not _remaining():
+                    for key in ('added', 'updated'):
+                        counts[key] = sum(counted.get(name) == key for name in written)
+                    result.update(refresh_pending='kit_files', moved=previous.moved,
+                                  previous_kit_folder=previous.relative,
+                                  message='Install paused after {} files. Repeat the same install to finish '
+                                          'before using this kit.'.format(len(written)))
+                    return result
         claude_how = 'unchanged'
         if claude_plan is not None:
             data, claude_how, had_file = claude_plan
@@ -2909,26 +3147,23 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
         if not dry_run:
             placed = set(written)
             own_kept = set(kept_own)
+            verified_bytes = {r: kit.files[r] for r in verified_unchanged if r in kit.files}
+            verified_bytes.update(written_payloads)
             record_rel = _record_install(root, kit, workspace_id, previous.relative, source_label,
                                          (lambda rel: rel in own_kept or (bool(blocked) and in_claude(rel)
                                                                           and rel not in placed)),
-                                         left_for_member=bool(blocked) and blocked['why'] != 'locked')
-            put_bookkeeping(root / '.caiman' / 'active-guidance.json',
-                            json_bytes({'schema': 'caiman.active-guidance.v1', 'tier': kit.tier,
-                                        'workspace_id': workspace_id, 'guidance_relative': '.',
-                                        'install_record': {'path': record_rel}}),
+                                         left_for_member=bool(blocked) and blocked['why'] != 'locked',
+                                         verified_bytes=verified_bytes)
+            needs_refresh = (counts['updated'] > 0 or counts['added'] > 0 or pointer.get('refresh_pending') is True
+                             or _needs_learning_refresh(root))
+            pointer = {'schema': 'caiman.active-guidance.v1', 'tier': kit.tier,
+                       'workspace_id': workspace_id, 'guidance_relative': '.',
+                       'install_record': {'path': record_rel}}
+            if needs_refresh:
+                pointer['refresh_pending'] = True
+            put_bookkeeping(root / '.caiman' / 'active-guidance.json', json_bytes(pointer),
                             root / '.caiman' / 'history')
-            note_path = root / CURRENT_NOTE
-            note_text = None
-            if note_path.is_file():
-                try:
-                    note_text = note_path.read_text(encoding='utf-8', errors='replace')
-                except OSError:
-                    note_text = None
-            if note_text is None or note_text.startswith(GENERATED_NOTE_MARKER):
-                put_bookkeeping(note_path, current_note(kit), root / '.caiman' / 'history')
-            else:
-                notes.append('{} has your own notes in it, so I left it as it is.'.format(CURRENT_NOTE))
+            _ensure_current_note(root, kit, notes)
     except KitSyncError as error:
         done = ''
         if previous.moved or written:
@@ -2946,59 +3181,119 @@ def install(folder, kit, plugin=None, tier=None, switch_tier=False, dry_run=Fals
                   retired_files_that_were_edited=retire_edited, install_record=record_rel,
                   skills_blocked=blocked, skills_installed=skills_in_place(skill_dirs, blocked))
     result['your_files'] = personal_items(previous.moved, retire_edited, retire_added)
-    result['vip_machine'] = vip_machine_step(root, kit, dry_run)
     result['retired_routine_refs'] = audit_routine_skills(root)
-    if not dry_run and (counts['updated'] > 0 or counts['added'] > 0):
-        dc_topup = _check_daily_check_reads_needed(root)
-        if dc_topup:
-            result['daily_check_reads_needed'] = dc_topup
-        gl_rebuild = _refresh_go_lines_after_update(root)
-        if gl_rebuild:
-            result['go_lines_rebuilt'] = gl_rebuild
-        ww_rebuild = _refresh_what_works_after_update(root)
-        if ww_rebuild:
-            result['what_works_refreshed'] = ww_rebuild
-        fs_sync = _refresh_fact_store_after_update(root)
-        if fs_sync:
-            result['fact_store_synced'] = fs_sync
-        _touch_machine_health_after_update(root)
+    if not dry_run and pointer.get('refresh_pending') is True:
+        _finish_install_refresh(root, result, pointer, kit)
+    else:
+        _check_runtime(root, kit, dry_run, result, pointer)
     result['message'] = _summary(result, current, kit, dry_run)
     return portable_values(result)
+
+
+def _save_refresh_step(root, pointer, key, prerequisite=None):
+    # Resume is safe only after the named prerequisite has been resolved.
+    pointer.pop('refresh_prerequisite', None)
+    if key:
+        pointer.pop('refresh_completed', None)
+        pointer.update(refresh_pending=True, refresh_step=key)
+        if prerequisite:
+            pointer['refresh_prerequisite'] = portable_path(prerequisite)
+    else:
+        pointer['refresh_completed'] = True
+        pointer.pop('refresh_pending', None)
+        pointer.pop('refresh_step', None)
+    put_bookkeeping(root / '.caiman' / 'active-guidance.json', json_bytes(pointer),
+                    root / '.caiman' / 'history')
+
+
+def _check_runtime(root, kit, dry_run, result, pointer):
+    result['vip_machine'] = vip_machine_step(root, kit, dry_run)
+    if not dry_run and (result.get('vip_machine') or {}).get('status') == 'needs_attention':
+        _save_refresh_step(root, pointer, 'vip_machine', result['vip_machine'].get('prerequisite'))
+        result['refresh_pending'] = 'vip_machine'
+        if result['vip_machine'].get('prerequisite'):
+            result['prerequisite'] = result['vip_machine']['prerequisite']
+
+
+def _finish_install_refresh(root, result, pointer, kit):
+    """Advance the saved stage before each slow subprocess. A short retry must
+    not keep paying for a completed fact sync or Daily Check preview."""
+    steps = (
+            ('vip_machine', lambda root: vip_machine_step(root, kit, False)),
+            ('fact_store_synced', _refresh_fact_store_after_update),
+            ('daily_check_reads_needed', _check_daily_check_reads_needed),
+            ('what_works_refreshed', _refresh_what_works_after_update),
+            ('go_lines_rebuilt', _refresh_go_lines_after_update))
+    keys = [key for key, _ in steps]
+    start = pointer.get('refresh_step')
+    start = keys.index(start) if start in keys else 0
+    if start > keys.index('what_works_refreshed') and _needs_learning_refresh(root):
+        start = keys.index('what_works_refreshed')
+    for key, refresh in steps[start:]:
+        _save_refresh_step(root, pointer, key)
+        if _remaining() < .05:
+            result['refresh_pending'] = key
+            return
+        detail = refresh(root)
+        if detail:
+            result[key] = detail
+            reason = detail.get('reason') or ''
+            if (detail.get('status') in ('needs_attention', 'partial')
+                    or reason in ('timed_out_or_error', 'refresh_failed', 'no_go_lines_built')
+                    or reason.startswith('rc_')):
+                result['refresh_pending'] = key
+                if detail.get('prerequisite'):
+                    result['prerequisite'] = detail['prerequisite']
+                    _save_refresh_step(root, pointer, key, detail['prerequisite'])
+                return
+    _touch_machine_health_after_update(root)
+    _save_refresh_step(root, pointer, None)
 
 
 def _find_today_daily_check_plan(root, now_utc=None):
     """Caiman 0.5.7: return YYYY-MM-DD of today's Daily Check plan.json under Reports/daily-check/, or None."""
     dc_base = root / 'Reports' / 'daily-check'
-    if not dc_base.is_dir() or dc_base.is_symlink():
+    try:
+        bst = os.lstat(str(dc_base))
+    except OSError:
+        return None
+    if stat.S_ISLNK(bst.st_mode) or not stat.S_ISDIR(bst.st_mode):
         return None
     now = now_utc or dt.datetime.now(dt.timezone.utc)
     today_utc = now.date()
     today_local = dt.date.today() if now_utc is None else today_utc
+    cutoff_day = min(today_utc, today_local) - dt.timedelta(days=1)
     recent_cutoff = now.timestamp() - 18 * 3600.0
     candidates = []
     try:
-        entries = sorted(dc_base.iterdir(), key=lambda p: p.name, reverse=True)
+        with os.scandir(str(dc_base)) as it:
+            entries = sorted((e for e in it if len(e.name) == 10), key=lambda e: e.name, reverse=True)
     except OSError:
         return None
     for entry in entries:
         name = entry.name
-        if len(name) != 10 or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', name):
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', name):
             continue
         try:
             d = dt.date.fromisoformat(name)
         except ValueError:
             continue
-        plan_p = entry / 'plan.json'
-        if entry.is_symlink() or not entry.is_dir() or plan_p.is_symlink() or not plan_p.is_file():
+        if d < cutoff_day:
+            break
+        try:
+            if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                continue
+            plan_p = Path(entry.path) / 'plan.json'
+            pst = os.lstat(str(plan_p))
+            if stat.S_ISLNK(pst.st_mode) or not stat.S_ISREG(pst.st_mode):
+                continue
+        except OSError:
             continue
         if d in (today_local, today_utc):
             return name
         if abs((d - today_local).days) <= 1 or abs((d - today_utc).days) <= 1:
-            try:
-                if plan_p.stat().st_mtime >= recent_cutoff:
-                    candidates.append(name)
-            except OSError:
-                pass
+            if pst.st_mtime >= recent_cutoff:
+                candidates.append(name)
     return candidates[0] if candidates else None
 
 
@@ -3013,11 +3308,12 @@ def _check_daily_check_reads_needed(root, now_utc=None):
     if not plan_day:
         return None
     try:
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
+                   _CAIMAN_FACT_CURRENT_ONLY='1')
         proc = subprocess.run(
             [sys.executable, '-B', str(dc_script), 'plan', '--dry-run',
              '--project-root', str(root), '--date', plan_day],
-            capture_output=True, text=True, env=env, cwd=str(root), timeout=25,
+            capture_output=True, text=True, env=env, cwd=str(root), timeout=_step_timeout(25),
         )
     except Exception:
         return None
@@ -3056,21 +3352,39 @@ def _refresh_go_lines_after_update(root):
     if not has_reports:
         return {'status': 'skipped', 'reason': 'no saved reports yet'}
     try:
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        # Only this final child can rebuild while the pending marker still
+        # holds recommendations for every external reader of this folder.
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
+                   _CAIMAN_FACT_CURRENT_ONLY='1', _CAIMAN_INSTALL_GO_LINES='1')
         proc = subprocess.run(
             [sys.executable, '-B', str(gl_script), 'build', '--save', '--precheck', '--project-root', str(root)],
-            capture_output=True, text=True, env=env, cwd=str(root), timeout=90,
+            capture_output=True, text=True, env=env, cwd=str(root), timeout=_step_timeout(),
         )
     except Exception:
         return {'status': 'skipped', 'reason': 'timed_out_or_error'}
-    if proc.returncode != 0 or not proc.stdout:
-        return {'status': 'skipped', 'reason': 'no_go_lines_built'}
+    if proc.returncode < 0:
+        return {'status': 'skipped', 'reason': 'timed_out_or_error'}
     try:
         data = json.loads(proc.stdout)
-    except ValueError:
-        return None
-    if not isinstance(data, dict) or data.get('status') != 'ok':
-        return None
+    except (TypeError, ValueError):
+        data = {}
+    if proc.returncode and 'Traceback (most recent call last)' in (proc.stderr or ''):
+        # A crashed reader has no successful checkpoint. Repeating the same
+        # command cannot repair a code error. Never expose a member traceback.
+        return {'status': 'needs_attention', 'reason': 'refresh_failed',
+                'prerequisite': 'The Go list could not be rebuilt. Keep the saved reports and pause approvals. '
+                                'Have support check the Go list failure before resuming this install.'}
+    if proc.returncode != 0 or not isinstance(data, dict) or data.get('status') != 'ok':
+        # An unseeded daily plan can have no recommendations to rebuild. A
+        # pending stop check or earlier saved advice must never pass as fresh.
+        blocked = as_dict(data).get('stop_check') or as_dict(data).get('partial')
+        if (blocked or (root / 'outputs/go-lines/latest.json').is_file()
+                or (root / 'outputs/stop-line-checks.jsonl').is_file() or (root / 'Reviews/weekly').is_dir()):
+            detail = {'status': 'partial', 'reason': 'no_go_lines_built'}
+            if as_dict(data).get('next_step'):
+                detail['prerequisite'] = data['next_step']
+            return detail
+        return {'status': 'skipped', 'reason': 'no saved recommendations yet'}
     return {
         'status': 'rebuilt',
         'count': data.get('count', 0),
@@ -3079,9 +3393,9 @@ def _refresh_go_lines_after_update(root):
     }
 
 
-def _refresh_what_works_after_update(root):
-    """Caiman 0.5.9: refresh stale pre-0.5.8 outputs/what-works.json (rules_version < 2) and .caiman/measure/due.json
-    on kit update so upgraded folders immediately get scoped price_overlap and fresh due counts."""
+def _needs_learning_refresh(root):
+    """Rebuild prior learning summaries before the first proposal uses them.
+    Keep the rule version aligned with MEASURE_CHANGES.WHAT_WORKS_RULES_VERSION."""
     mc_script = root / 'MEASURE_CHANGES.py'
     if not mc_script.is_file() or mc_script.is_symlink():
         return None
@@ -3090,29 +3404,84 @@ def _refresh_what_works_after_update(root):
     if ww_path.is_file() and not ww_path.is_symlink():
         try:
             ww = json.loads(ww_path.read_text(encoding='utf-8', errors='replace'))
-            if isinstance(ww, dict) and (ww.get('results') or 0) > 0 and int(ww.get('rules_version') or 0) < 2:
+            # A legacy worker can only write version 6. Requiring newer output
+            # from it would repeat the migration on every install.
+            target = 7 if _supports_flag(root, mc_script.name, 'WHAT_WORKS_RULES_VERSION = 7') else 6
+            if isinstance(ww, dict) and int(ww.get('rules_version') or 0) < target and (
+                    (ww.get('results') or 0) > 0 or ww.get('price_tests') or
+                    (root / 'outputs' / 'change-reads.jsonl').is_file()):
                 needs_summary = True
+            elif (isinstance(ww, dict) and int(ww.get('rules_version') or 0) == target
+                  and not ww.get('money_scope')):
+                # The calculations did not change. Re-render older dollar summaries once,
+                # but only if this installed script can write the scope marker.
+                amounts = (ww.get('price_tests') or {}).get('profit_monthly_by_currency') or any(
+                    group.get(field) for group in ww.get('groups') or [] if isinstance(group, dict)
+                    for field in ('measured_monthly_by_currency', 'measured_profit_monthly_by_currency',
+                                  'measured_sell_out_cash_monthly_by_currency'))
+                needs_summary = bool(amounts) and _supports_flag(root, mc_script.name, 'PATTERN_MONEY_SCOPE')
         except Exception:
             pass
-    if not needs_summary:
+    return needs_summary
+
+
+def _save_prior_outcomes(root):
+    """Preserve the pre-migration derived rows once, even across interrupted retries."""
+    previous = root / 'outputs' / 'outcomes.jsonl'
+    if not previous.is_file():
         return None
+    history = root / '.caiman' / 'history'
+    if any(p.is_symlink() for p in (previous, previous.parent, history, history.parent)):
+        raise OSError('Outcomes backup must stay in the business folder.')
+    data = previous.read_bytes()
+    fingerprint = sha256_bytes(data)
+    backup = history / ('outcomes-before-rules-6-' + fingerprint + '.jsonl')
+    if backup.is_symlink():
+        raise OSError('Outcomes backup cannot be a link.')
+    if not backup.exists() or sha256_file(backup) != fingerprint:
+        backup = unique_path(backup)
+        write_new(backup, data)
+        if sha256_file(backup) != fingerprint:
+            raise OSError('Could not verify previous outcomes.')
+    return backup.relative_to(root).as_posix()
+
+
+def _refresh_what_works_after_update(root):
+    if not _needs_learning_refresh(root):
+        return None
+    mc_script = root / 'MEASURE_CHANGES.py'
     try:
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
-        proc = subprocess.run(
-            [sys.executable, '-B', str(mc_script), 'summary', '--project-root', str(root), '--max-seconds', '35'],
-            capture_output=True, text=True, env=env, cwd=str(root), timeout=45,
-        )
-        if proc.returncode == 0 and proc.stdout:
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
+                   _CAIMAN_FACT_CURRENT_ONLY='1')
+        try:
+            backup = _save_prior_outcomes(root)
+        except OSError:
+            return {'status': 'partial', 'reason': 'backup_failed',
+                    'prerequisite': 'Check that the prior outcomes are readable and .caiman/history is writable.'}
+        cmd = [sys.executable, '-B', str(mc_script), 'summary', '--project-root', str(root)]
+        if _supports_flag(root, mc_script.name, '--skip-due'):
+            cmd.append('--skip-due')
+        if _supports_flag(root, mc_script.name, '--max-seconds'):
+            cmd.extend(['--max-seconds', _child_budget(_step_timeout())])
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=str(root), timeout=_step_timeout())
+        if proc.returncode in (0, 1) and proc.stdout:
             data = json.loads(proc.stdout)
-            if isinstance(data, dict) and data.get('status') == 'ok':
-                return {'status': 'refreshed', 'results': data.get('results'), 'what_works': data.get('what_works')}
+            if isinstance(data, dict) and ((proc.returncode == 0 and data.get('status') == 'ok') or (
+                    data.get('status') == 'partial' and data.get('summary_refreshed') is True)):
+                result = {'status': 'refreshed', 'results': data.get('results'), 'what_works': data.get('what_works')}
+                if backup:
+                    result['previous_outcomes'] = backup
+                for key in ('due_check', 'resume_command', 'next_step'):
+                    if key in data:
+                        result[key] = data[key]
+                return result
     except Exception:
         return {'status': 'skipped', 'reason': 'timed_out_or_error'}
-    return None
+    return {'status': 'skipped', 'reason': 'refresh_failed'}
 
 
 def _refresh_fact_store_after_update(root):
-    """Caiman 0.6.1: build/sync `.caiman/v6/fact_store.sqlite` (MEMORY journal mode, zero sidecar deletes)
+    """Build/sync `.caiman/v6/fact_store.sqlite` with SQLite rollback protection
     on kit update when Reports/ exist so upgraded folders immediately get V6 SQLite speedups."""
     if os.environ.get('CAIMAN_FACT_STORE', '').strip().lower() in ('0', 'false', 'no', 'off'):
         return {'status': 'skipped', 'reason': 'disabled_by_env'}
@@ -3125,19 +3494,50 @@ def _refresh_fact_store_after_update(root):
         return {'status': 'skipped', 'reason': 'no_reports_dir'}
     try:
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
-        proc = subprocess.run(
-            [sys.executable, '-B', str(etl_script), 'sync', '--project-root', str(root)],
-            capture_output=True, text=True, env=env, cwd=str(root), timeout=180,
-        )
-        if proc.returncode == 0 and proc.stdout:
+        cmd = [sys.executable, '-B', str(etl_script), 'sync', '--project-root', str(root)]
+        if _supports_flag(root, etl_script.name, '--if-stale'):
+            cmd.append('--if-stale')
+        if _supports_flag(root, etl_script.name, '--max-seconds'):
+            cmd.extend(['--max-seconds', _child_budget(_step_timeout())])
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=str(root), timeout=_step_timeout())
+        if proc.returncode in (0, 1) and proc.stdout:
             data = json.loads(proc.stdout)
-            if isinstance(data, dict) and data.get('status') == 'ok':
-                return {
-                    'status': 'synced',
-                    'db_path': data.get('db_path', '.caiman/v6/fact_store.sqlite'),
-                    'files_ingested': data.get('files_ingested', 0),
-                    'files_skipped': data.get('files_skipped', 0),
-                }
+            if proc.returncode == 0 and isinstance(data, dict) and data.get('status') == 'ok':
+                return {'status': 'synced', 'db_path': data.get('db_path', '.caiman/v6/fact_store.sqlite')}
+            if isinstance(data, dict) and data.get('status') == 'partial':
+                detail = {'status': 'partial', 'stage': data.get('stage'), 'reason': 'sync_pending'}
+                finance = as_dict(as_dict(data.get('kinds')).get('finances'))
+                if finance.get('needs_more_time') or data.get('needs_more_time'):
+                    detail.update(needs_more_time=True, prerequisite=(
+                        'Finance sync needs more time to reach its next checkpoint. Run this in the business '
+                        'folder before repeating the install. ' + (data.get('resume_command') or
+                        'python3 FACT_ETL.py sync --project-root . --if-stale --max-seconds 60')))
+                return detail
+        if proc.returncode:
+            # ETL writes errors to stderr. Carry its specific recovery action
+            # through install, status and the workspace's blocked-brand list.
+            try:
+                failure = as_dict(json.loads(proc.stderr or '{}'))
+            except ValueError:
+                failure = {}
+            if failure.get('status') == 'needs_attention' and failure.get('prerequisite'):
+                return {'status': 'partial', 'reason': failure.get('reason') or 'sync_needs_attention',
+                        'prerequisite': failure['prerequisite']}
+            # Earlier ETL versions returned only an error string.
+            if re.search(r'malformed|corrupt|not a database', proc.stderr or '', re.I):
+                return {'status': 'partial', 'reason': 'database_needs_attention',
+                        'prerequisite': 'Preserve the database and saved reports. Have the damaged fact store '
+                                        'checked before retrying the install.'}
+            if re.search(r'disk i/o error|readonly database|permission denied|unable to open database',
+                         proc.stderr or '', re.I):
+                return {'status': 'partial', 'reason': 'database_access',
+                        'prerequisite': 'Check disk space and folder access. For blocked SQLite recovery in '
+                                        'Cowork, use an authorized local Mac session or ask the folder owner to '
+                                        'allow deleting in the business folder. Preserve the database and journal.'}
+            if proc.returncode == 2:
+                return {'status': 'partial', 'reason': 'sync_needs_attention',
+                        'prerequisite': 'Check the fact store sync error in the business folder and resolve it '
+                                        'before resuming the upgrade.'}
         return {'status': 'skipped', 'reason': f'rc_{proc.returncode}'}
     except Exception:
         return {'status': 'skipped', 'reason': 'timed_out_or_error'}
@@ -3219,15 +3619,23 @@ def skills_in_place(skill_dirs, blocked):
     return len(skill_dirs) - len(blocked['skills'])
 
 
-def _record_install(root, kit, workspace_id, previous_rel, source_label, leave_out=None, left_for_member=False):
+def _record_install(root, kit, workspace_id, previous_rel, source_label, leave_out=None, left_for_member=False,
+                    verified_bytes=None):
     """leave_out: kit files to leave off the record, because this install couldn't place them. left_for_member:
     the app doesn't let this program into .claude/, so the member adds the kit's skills by hand."""
     files = {}
+    verified = verified_bytes or {}
     for rel in sorted(kit.files):
         if member_owned(rel) or (leave_out and leave_out(rel)):
             continue
         path = root / rel
         try:
+            payload = verified.get(rel)
+            if payload is not None:
+                st = os.lstat(str(path))
+                if not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode) and st.st_size == len(payload):
+                    files[rel] = sha256_bytes(payload)
+                    continue
             files[rel] = sha256_file(path) if path.is_file() else None
         except OSError:
             files[rel] = None
@@ -3239,7 +3647,7 @@ def _record_install(root, kit, workspace_id, previous_rel, source_label, leave_o
         'source': source_label or kit.source,
         'workspace_id': workspace_id, 'guidance_relative': '.',
         'previous_kit_folder': previous_rel,
-        'about': 'The kit files this install placed, for reference. Nothing checks this list, so editing kit files is fine.',
+        'about': 'Files placed by this install. Status uses their checksums to recognize earlier kit scripts.',
         'files': files,
     }
     if left_for_member:
@@ -3305,10 +3713,11 @@ def machine_preview(machine, template, root=None):
         if not same:
             differ.append(rel)
     out = {'files_differ': len(differ), 'examples': differ[:5], 'routines_on': routines_on(machine)}
-    new = dict((rel, hashlib.sha256(data).hexdigest()) for rel, data in template.items())
-    patched = [rel for rel in machine_patched(root, machine, new) if rel in differ] if root is not None and differ else []
-    if patched:
-        out['patched'] = patched
+    if root is not None and differ:
+        new = {rel: hashlib.sha256(data).hexdigest() for rel, data in template.items()}
+        patched = [rel for rel in machine_patched(root, machine, new) if rel in differ]
+        if patched:
+            out['patched'] = patched
     return out
 
 
@@ -3337,14 +3746,31 @@ def machine_patched(root, machine, new=None):
 def folder_template(folder):
     """relative path -> bytes for the files of a machine template folder on disk."""
     files = {}
-    if folder.is_dir() and not folder.is_symlink():
-        for path in folder.rglob('*'):
-            rel = path.relative_to(folder).as_posix()
-            if path.is_file() and not path.is_symlink() and not is_junk(rel):
-                try:
-                    files[rel] = path.read_bytes()
-                except OSError:
+    try:
+        fst = os.lstat(str(folder))
+    except OSError:
+        return files
+    if not stat.S_ISLNK(fst.st_mode) and stat.S_ISDIR(fst.st_mode):
+        stack = [('', str(folder))]
+        while stack:
+            rel_dir, cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    entries = list(it)
+            except OSError:
+                continue
+            for entry in entries:
+                rel = f'{rel_dir}/{entry.name}' if rel_dir else entry.name
+                if entry.is_symlink() or is_junk(rel):
                     continue
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append((rel, entry.path))
+                elif entry.is_file(follow_symlinks=False):
+                    try:
+                        with open(entry.path, 'rb') as fh:
+                            files[rel] = fh.read()
+                    except OSError:
+                        continue
     return files
 
 
@@ -3357,9 +3783,15 @@ def vip_machine_step(root, kit, dry_run):
     if kit.tier != 'vip':
         return None
     machine = root / MACHINE_DIR
-    if machine.is_symlink() or not (machine / 'engine' / 'vip_machine.py').is_file():
+    if machine.is_symlink():
         return None
     command = machine_command(root)
+    if not (machine / 'engine' / 'vip_machine.py').is_file():
+        if (machine / '.caiman-runtime-updates').is_dir() or (machine / 'config/brand.json').is_file():
+            return {'status': 'needs_attention', 'command': command, 'member_summary': [],
+                    'prerequisite': 'The existing VIP Machine is missing engine/vip_machine.py. '
+                                    'Check its runtime backup before retrying the install.'}
+        return None
     if dry_run:
         prefix = MACHINE_TEMPLATE + '/'
         template = {rel[len(prefix):]: data for rel, data in kit.files.items() if rel.startswith(prefix)}
@@ -3373,9 +3805,11 @@ def vip_machine_step(root, kit, dry_run):
     detail = ''
     data = None
     try:
+        timeout = _step_timeout()
         proc = subprocess.run([sys.executable, str(script), 'update', '--project-root', str(root)],
-                              capture_output=True, text=True, timeout=900, cwd=str(root),
-                              env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+                              capture_output=True, text=True, timeout=timeout, cwd=str(root),
+                              env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1',
+                                       _CAIMAN_INSTALL_RUNTIME_SECONDS=_child_budget(timeout)))
         out = (proc.stdout or '').strip()
         try:
             data = json.loads(out) if out else None
@@ -4032,7 +4466,8 @@ def _summary(result, current, kit, dry_run, already_current=False):
         elif current.get('tier') and current['tier'] != kit.tier:
             verb = 'Switched to'
         elif current.get('version') == kit.version and current.get('layout') == 'in-folder':
-            verb = 'Repaired'
+            # A new build can have the same public kit number.
+            verb = 'Refreshed'
         else:
             verb = 'Updated to'
         lines = ['{} the {} in {}.'.format(verb, kit.label, result['folder']),
@@ -4041,6 +4476,13 @@ def _summary(result, current, kit, dry_run, already_current=False):
         if current.get('layout') == 'side-by-side':
             lines.append('- The kit an older installer had put in {} was replaced by this kit in the business folder '
                          'itself.'.format(current['guide']))
+    if result.get('refresh_pending'):
+        if result.get('prerequisite'):
+            lines.append('- The kit refresh is blocked. ' + str(result['prerequisite']))
+            lines.append('After resolving this, finish the install before using recommendations.')
+        else:
+            lines.append('- The kit files are in place. Repeat the same install to resume the unfinished refresh '
+                         'before using recommendations.')
     blocked = result.get('skills_blocked')
     if blocked:
         lines.append('- ' + _blocked_line(blocked, dry_run))
@@ -4120,7 +4562,7 @@ def _summary(result, current, kit, dry_run, already_current=False):
             'would stay' if dry_run else 'were left'))
     else:
         lines.append('- Your own files {} as they were.'.format('would stay' if dry_run else 'were left'))
-    if not dry_run:
+    if not dry_run and not result.get('refresh_pending'):
         machine = result.get('vip_machine') or {}
         if machine.get('status') == 'needs_attention':
             lines.append('Next: update the VIP Machine before any other VIP Machine work: ' + machine['command'])
@@ -4135,7 +4577,7 @@ def _summary(result, current, kit, dry_run, already_current=False):
         if isinstance(dc_topup, dict) and isinstance(dc_topup.get('count'), int) and dc_topup['count'] > 0:
             n_reads = dc_topup['count']
             lines.append(
-                "Today's Daily Check ({}) needs {} more {} on this kit: run DAILY_CHECK.py plan --project-root \".\".".format(
+                "Today's Daily Check ({}) needs {} more {} on this kit: run DAILY_CHECK.py plan --project-root \".\" --max-seconds 60.".format(
                     dc_topup['date'], n_reads, 'read' if n_reads == 1 else 'reads'
                 )
             )
@@ -4249,6 +4691,73 @@ def _blocked_line(blocked, dry_run):
 
 # ---------------------------------------------------------------- status
 
+def _expected_kit_revision(plugin, tier, core, version):
+    if not plugin or not plugin.get('root') or plugin.get('version') != core:
+        return None
+    versions = as_dict(read_json(Path(plugin['root']) / 'skills/caiman/references/kits.json'))
+    if versions.get('plugin') != core or str(as_dict(versions.get('kits')).get(tier)) != str(version):
+        return None
+    return as_dict(versions.get('source_tree_sha256')).get(tier)
+
+
+def _different_kit_revision(root, current, plugin):
+    """Compare shipped revisions only. Editing a member file never changes the revision."""
+    expected = _expected_kit_revision(plugin, current.get('tier'), current.get('core_version'), current.get('version'))
+    return bool(expected and expected != as_dict(read_json(root / 'RELEASE_MANIFEST.json')).get('source_tree_sha256'))
+
+
+def _script_repair(root, shipped, sizes, recorded):
+    """A missing script or a known earlier copy needs a repair. Unknown edits belong to the member."""
+    # kit-sync writes the completion marker after checking every installed file.
+    # A script restored with its old modification time still has a new change time.
+    try:
+        marker = os.lstat(root / '.caiman' / 'active-guidance.json')
+    except OSError:
+        marker = None
+    backups = root / PREVIOUS_DIR
+    has_backups = not backups.is_symlink() and backups.is_dir()
+    changed = {}
+    folders = {root: True}
+    for rel, current in shipped.items():
+        if not rel.endswith('.py') or in_claude(rel) or member_owned(rel):
+            continue
+        path = root / rel
+        try:
+            if path.parent not in folders:
+                folders[path.parent] = path.parent.resolve() == path.parent
+            if not folders[path.parent]:
+                continue
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            placed = recorded.get(rel, set())
+            if (marker and current <= placed and info.st_size == sizes.get(rel)
+                    and info.st_mtime_ns < marker.st_mtime_ns and info.st_ctime_ns < marker.st_ctime_ns):
+                continue
+            prior = placed.union(SHIPPED_EARLIER_FILES.get(rel, ())) - current
+            if prior or has_backups:
+                digest = sha256_file(path)
+                if digest in prior:
+                    return rel + ' is from an earlier install'
+                if digest not in current and not prior:
+                    changed[rel] = digest
+        except (FileNotFoundError, NotADirectoryError):
+            return rel + ' is missing'
+        except (OSError, RuntimeError):
+            continue
+    # A kit first unpacked by hand has no install record. Only a changed file
+    # without earlier recorded copies warrants looking for its saved manifest.
+    if changed and has_backups:
+        for path in backups.glob('*/RELEASE_MANIFEST.json'):
+            if path.parent.is_symlink() or path.is_symlink():
+                continue
+            files = as_dict(as_dict(read_json(path)).get('files'))
+            for rel, digest in changed.items():
+                if as_dict(files.get(rel)).get('sha256') == digest:
+                    return rel + ' is from an earlier kit'
+    return None
+
+
 def kit_status(folder, plugin=None, tier=None):
     root = Path(folder).expanduser()
     if not root.is_dir():
@@ -4285,12 +4794,28 @@ def kit_status(folder, plugin=None, tier=None):
             advice = ('An older installer put this kit beside the business files in {}. Update it with kit-sync: the '
                       'current kit goes into the business folder itself, the member\'s files stay, and the older copy '
                       'moves to {}/.'.format(current['guide'], PREVIOUS_DIR))
+    elif current.get('refresh_pending'):
+        verdict = 'refresh_pending'
+        advice = ('The kit refresh is blocked. ' + str(current['prerequisite']) if current.get('prerequisite')
+                  else 'The kit refresh is unfinished. Repeat the same install before using recommendations.')
     elif need is not None and have > need:
         verdict = 'newer'
         advice = 'The kit is newer than this plugin. Update the Caiman plugin when you can; the kit can stay.'
+    elif _different_kit_revision(root, current, plugin):
+        verdict = 'older'
+        advice = ('This kit has the same version number but a different build. Run kit-sync install again '
+                  'with the current kit before using recommendations.')
     else:
         verdict = 'current'
         advice = 'The kit is current.'
+    manifest_hashes, manifest_sizes = (_manifest_kit_entries(root) if current['present'] and not side else ({}, {}))
+    recorded = None
+    if verdict == 'current' and manifest_hashes:
+        recorded = recorded_kit_files(root)
+        repair = _script_repair(root, manifest_hashes, manifest_sizes, recorded)
+        if repair:
+            verdict = 'older'
+            advice = repair + '. Run kit-sync install again with the current kit to repair the folder.'
     missing_skills, older_skills = [], []
     # Skill folders this program can't read (another program has them open, or their permissions keep this
     # program out) are named, not checked. One it can read but not change is checked like any other.
@@ -4308,7 +4833,7 @@ def kit_status(folder, plugin=None, tier=None):
                 "This app doesn't let me change .claude/, so add {} by hand ({}).".format(
                     'it' if len(missing_skills) == 1 else 'them', SKILLS_BY_HAND)))
         else:
-            older_skills = skills_not_as_shipped(root, listed_open)
+            older_skills = skills_not_as_shipped(root, listed_open, shipped=manifest_hashes, sizes=manifest_sizes)
             if older_skills:
                 verdict = 'skills-older'
                 advice = ("The kit is current, but {} of its skills in {}/ {} the kit's version ({}): an older copy, "
@@ -4342,7 +4867,7 @@ def kit_status(folder, plugin=None, tier=None):
             patched = machine_patched(root, machine_folder)      # Caiman 0.3.41 (FLAGS P123)
             if patched:
                 machine['patched'] = patched
-    if verdict == 'current' and earlier_kit_text_left(root):
+    if verdict == 'current' and earlier_kit_text_left(root, recorded):
         verdict = 'claude-md-older'
         advice = ("The kit is current, but CLAUDE.md still has an earlier Caiman kit's instructions below the Caiman "
                   "section, and they contradict the current kit. Run the kit-sync install again: it replaces them and "
@@ -4368,7 +4893,7 @@ def kit_status(folder, plugin=None, tier=None):
                                               if as_dict(last_install_record(root)).get('skills_left_for_member') else '',
                                               SKILLS_BY_HAND))
     # Files the July to September 2026 kits left, when an older kit-sync installed the current kit.
-    kit_paths = set(manifest_kit_versions(root)) if current['present'] and not side else set()
+    kit_paths = set(manifest_hashes) if current['present'] and not side else set()
     leftovers = earlier_kit_leftovers(root, kit_paths) if kit_paths else []
     if verdict == 'current' and (copies['move'] or retired or leftovers):
         advice += ' Running the install again tidies up the old copies listed below.'
@@ -4421,6 +4946,8 @@ def kit_status(folder, plugin=None, tier=None):
     for line in retired_routine_lines(retired_refs):
         lines.append('Warning (retired skill in routine): ' + line)
     return portable_values({'folder': str(root), 'status': verdict, 'installed': current, 'plugin_tier': want_tier,
+            'refresh_pending': current.get('refresh_pending'),
+            'prerequisite': current.get('prerequisite'),
             'plugin_version': want_version, 'missing_skills': missing_skills, 'older_skills': older_skills,
             'locked_skills': locked,
             'old_skill_copies': [item['path'] for item in copies['move']],
@@ -4430,20 +4957,36 @@ def kit_status(folder, plugin=None, tier=None):
             'skills_folder_access': skills_access, 'message': '\n'.join(lines)})
 
 
-def skills_not_as_shipped(root, names):
+def skills_not_as_shipped(root, names, shipped=None, sizes=None):
     """Kit skills with a file in .claude/skills/ that isn't the installed kit's version (RELEASE_MANIFEST.json's
     checksums). Files the member added to a skill folder don't count, nor does the member's own copy of a blank
     template the kit ships (members_own_copy: their brand in the brand-kit skill's BRAND.md, Caiman 0.3.51)."""
-    shipped = manifest_kit_versions(root)
+    if shipped is None:
+        shipped, sizes = _manifest_kit_entries(root)
+    elif sizes is None:
+        sizes = {}
+    prefix = KIT_SKILLS + '/'
+    by_skill = {}
+    for rel in shipped:
+        if rel.startswith(prefix):
+            rest = rel[len(prefix):]
+            if '/' in rest:
+                skill_name = rest.split('/', 1)[0]
+                by_skill.setdefault(skill_name, []).append(rel)
     differ = []
     for name in sorted(names):
-        lead = '{}/{}/'.format(KIT_SKILLS, name)
-        for rel in sorted(rel for rel in shipped if rel.startswith(lead)):
+        for rel in sorted(by_skill.get(name, ())):
             path = root / rel
             if members_own_copy(root, rel, shipped) is not None:
                 continue                              # Caiman 0.3.51: the member's own copy of a blank template
             try:
-                ok = path.is_file() and not path.is_symlink() and sha256_file(path) in shipped[rel]
+                st = os.lstat(str(path))
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                    ok = False
+                elif rel in sizes and st.st_size != sizes[rel]:
+                    ok = False
+                else:
+                    ok = sha256_file(path) in shipped[rel]
             except OSError:
                 ok = False
             if not ok:
@@ -4544,6 +5087,8 @@ def build_parser():
     _add_common(status)
 
     install_cmd = commands.add_parser('install', help='Install or update the kit in the business folder.')
+    install_cmd.add_argument('--max-seconds', type=float, default=60.,
+                             help='Share this time across the install and refresh. Repeat a partial install to resume.')
     install_cmd.add_argument('--folder', '--root', '--project-root', dest='folder', required=True,
                              help='The business folder.')
     source = install_cmd.add_mutually_exclusive_group(required=True)
@@ -4589,14 +5134,38 @@ def _emit(result, as_json):
         print(result['message'])
 
 
+def _resume_install(args, path):
+    """Reuse a downloaded ZIP without ever echoing a signed URL or a descriptor."""
+    def quote(value):
+        value = portable_path(value)
+        if value.startswith('$HOME/'):
+            return '"$HOME"/' + shlex.quote(value[6:])
+        return shlex.quote(value)
+
+    cmd = ['python3', str(Path(__file__).resolve()), 'install', '--folder', str(Path(args.folder).expanduser().resolve()),
+           '--zip', str(path.resolve()), '--max-seconds', str(args.max_seconds), '--json']
+    for key, value in (('--tier', args.tier), ('--plugin-root', args.plugin_root), ('--sha256', args.sha256)):
+        if value:
+            cmd.extend([key, value])
+    if args.switch_tier:
+        cmd.append('--switch-tier')
+    return ' '.join(quote(part) for part in cmd)
+
+
 def main(argv=None):
+    started = time.monotonic()
     args = build_parser().parse_args(argv)
     as_json = getattr(args, 'json', False)
     downloaded_dir = None
+    token = None
     keep_download = False
     stopped = {'status': 'Kit check stopped: ', 'download': 'Kit download stopped: ',
                'move-aside': 'Nothing was moved: '}.get(args.command, 'Kit install stopped: ')
     try:
+        if args.command == 'install':
+            if not math.isfinite(args.max_seconds) or args.max_seconds <= 0:
+                raise KitSyncError('--max-seconds must be a positive number.')
+            token = _INSTALL_DEADLINE.set(started + args.max_seconds)
         tier = None
         if args.tier:
             tier = norm_tier(args.tier)
@@ -4635,12 +5204,18 @@ def main(argv=None):
             zip_path, source_label = Path(fetched['path']), 'Caiman server download'
         kit = read_kit_zip(zip_path, (plugin or {}).get('kit_folder'))
         try:
-            result = install(args.folder, kit, plugin, tier, args.switch_tier, args.dry_run, source_label)
+            result = install(args.folder, kit, plugin, tier, args.switch_tier, args.dry_run, source_label,
+                             args.max_seconds, started=started)
         except KitSyncError:
             keep_download = downloaded_dir is not None
             raise
+        if result.get('refresh_pending'):
+            keep_download = downloaded_dir is not None
+            key = 'after_prerequisites_command' if result.get('prerequisite') else 'resume_command'
+            result[key] = _resume_install(args, zip_path)
+            result['message'] += '\n' + result[key]
         _emit(result, as_json)
-        return 0
+        return 1 if result.get('refresh_pending') else 0
     except KitSyncError as error:
         message = str(error)
         if keep_download and downloaded_dir is not None:
@@ -4665,6 +5240,8 @@ def main(argv=None):
             print(stopped + message)
         return 1
     finally:
+        if token is not None:
+            _INSTALL_DEADLINE.reset(token)
         if downloaded_dir is not None and not keep_download:
             shutil.rmtree(downloaded_dir, ignore_errors=True)
 

@@ -4,17 +4,13 @@ Every session starts with `SETUP_CHECK.py` (`python3 SETUP_CHECK.py --help` list
 
 ## 1. Every-Session Flow
 
-1. **Test download site** where kit scripts run (never ask the member to run it):
-   `curl -sS -o /dev/null -w "%{http_code}\n" https://tools.caimandata.ai`
-   - Any non-5xx HTTP code -> `--download-site ok`.
-   - `500–599` -> `--download-site down --download-error "<status>"` (Caiman outage — never ask member to edit network settings).
-   - `403` / tunnel refused -> `--download-site blocked --download-error "<err>"`.
-2. **Call `list_brands` first:** If connector tools are not in your active tool list, **search for `list_brands` / `caiman` via tool search before passing `--connector not-connected`** (Claude loads connectors on demand). Save the full answer to a temp file outside `.caiman/` and `Reports/` (prefer `download_link: true` + `SAVE_CONNECTOR_ANSWERS.py` when the site is `ok`; never print/save short-lived download links).
-3. **Check live kit:** If a kit is installed, call `get_kit_download` for its `plan_tier` (`vip` or `gls-plus`) and pass its release string via `--live-kit` (never save the download URL).
-4. **Run `SETUP_CHECK.py`:** Use the folder's `SETUP_CHECK.py` when its `RELEASE_MANIFEST.json` `core_version` matches this plugin's `plugin.json` version (passing `--plugin-version <v>`); otherwise run this skill's `scripts/setup_check.py`. At a multi-brand workspace (or when Cowork mounts a brand folder 1–3 levels under `.`, `$HOME/mnt/`, or `/sessions/*/mnt/`), pass that root via `--project-root` — `setup_check.py` and `workspace.py find --workspace "<folder>"` discover brand folders (`CLIENT_RULES.md`, `RELEASE_MANIFEST.json`, `.caiman/`, or `CAIMAN WORKSPACE.json`) 1–3 directory levels down and never emit ephemeral `/sessions/...` host paths.
-5. **Act on the result:**
+1. **Call `list_brands` first.** Search for `list_brands` / `caiman` via tool search before passing `--connector not-connected`. Use the inline answer before download access is known. Pass the full brands with `--connector-brands-json` (or `@<temp file>` outside `.caiman/` and `Reports/`). Never print or save signed links.
+2. **Check the live kit.** If installed, call `get_kit_download` for its `plan_tier` (`vip` or `gls-plus`) and pass only the release via `--live-kit`.
+3. **Run the setup check with `--check-download` before installation or Deep Seed.** Run where kit scripts run, including on the linked computer. Connector and browser access cannot confirm this. Use the folder's `SETUP_CHECK.py` when its `RELEASE_MANIFEST.json` `core_version` matches this plugin's `plugin.json` version and its `source_tree_sha256` matches the tier revision when listed in `references/kits.json` (passing `--plugin-version <v>`). Otherwise use this skill's `scripts/setup_check.py`, including for first install. Pass the workspace root via `--project-root` for one test across all brands, including folders mounted 1–3 levels under `.`, `$HOME/mnt/` or `/sessions/*/mnt/`.
+4. **Act on the result.**
    - Open your reply with `headline` and state what you are fixing.
-   - **Kit updates come first** in interactive sessions: run `kit-sync` immediately without asking (tell the member in one sentence; member files stay safe in `_previous-kit/<date>/`), then re-run `SETUP_CHECK.py`. In scheduled/routine runs, report update due without updating.
+   - If connected and `download_site` is a problem, give only its `member_next` first (section 5). Continue work from saved files. A 5xx or inconclusive check calls for a retry, never a permission change. A 403 on a signed link can mean it expired. Request a fresh link before diagnosing it.
+   - With download access or a local kit zip, run `kit-sync` for a missing or outdated kit in interactive sessions. Tell the member in one sentence and re-run the check. In scheduled runs, report the update due without updating.
    - **Plugin behind (`plugin_status: behind`):** Update on `claude.ai` (or Claude Desktop) via **Plugins > Add > Manage marketplaces > `caimandata-AI-plugin` > Check for updates**, then start a new task — the plugin page itself has no Update button, and updating on `claude.ai` also refreshes the Claude Desktop app / Code tab.
    - **Seller Central reconnect:** Follow `list_brands`'s live `seller_reconnect_needed` and `reconnect_url` fields — if `true`, ask the member to click **Reconnect Seller Central** on the existing store row (never **Add another store**), then re-check with a fresh `list_brands` call.
    - **Report kit state:** If the connector lists `record_kit_state`, call it once with `kit_report`'s matching argument set (`arguments_with_skill_use` / `arguments_with_runs` / `arguments_with_next_step` / `arguments_with_folder_ids` / `arguments`).
@@ -45,9 +41,9 @@ Ask the member for ONLY the first blocking click found by checks — never dump 
 
 ## 5. Refused Kit Download & Blocked `.claude/skills/`
 
-- **Download refused (`403` / tunnel failed while connector works):**
-  1. In Claude Settings -> **Capabilities** -> **Create and edit files** -> enable **Use the internet while making files** -> **Allowed websites** -> allow `tools.caimandata.ai` (or Any website). (Older app: *Code execution and file creation* -> *Allow network egress*.) On Team/Enterprise plans an org admin controls this. Retry, or start a new task.
-  2. Fallback: member downloads the kit zip from `caimandata.ai` (Get Caiman -> Advanced -> Download your kit), saves it **unopened** in the business folder (on Mac, turn off Safari's "Open safe files after downloading" if auto-unzipped), and you run `kit_sync.py install --zip`.
+- **Proxy refused CONNECT (403) while the connector works.** In Claude Settings → **Capabilities** → **Create and edit files**, enable **Use the internet while making files**. Under **Allowed websites → Manage**, add `tools.caimandata.ai`. Older apps use *Code execution and file creation → Allow network egress*. A Team or Enterprise owner can do this in Organization settings.
+  1. Start a **new task** with the same folder attached and recheck. If still refused with that domain allowed, or working directly in a terminal, check with the network administrator. Leave working Amazon connections alone.
+  2. The kit can also install from an **unopened** zip saved in the business folder from Get Caiman → Advanced. Use `kit_sync.py install --zip`. This covers installation only. Recheck before resuming report downloads and keep outstanding reports marked due.
 - **Skills folder blocked (`skills_blocked`):** If `why: locked`, ask member to close the program locking the folder and re-run `kit-sync`. Otherwise use the skills from the zip for this session and walk the member through copying `.claude/skills/` manually: extract zip in Downloads -> show hidden folders (`Cmd+Shift+.` on Mac) -> rename existing `.claude/skills` to `skills-old` -> copy new `skills` folder in -> delete extracted folder from Downloads -> start a new chat -> verify with `kit-sync status`.
 
 ## 6. Connector Sign-In, Slug Relink & Approvals

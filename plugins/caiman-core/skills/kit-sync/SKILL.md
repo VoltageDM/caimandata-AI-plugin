@@ -1,6 +1,6 @@
 ---
 name: kit-sync
-description: "Installs or updates a member's Caiman kit (scripts, guides, and .claude/skills/) in their business folder while keeping all member work safe in _previous-kit/YYYY-MM-DD/. (Caiman 0.6.2)"
+description: "Installs or updates a member's Caiman kit (scripts, guides, and .claude/skills/) in their business folder while keeping all member work safe in _previous-kit/YYYY-MM-DD/. (Caiman 1.0.0)"
 ---
 
 # Caiman Kit Sync
@@ -23,11 +23,15 @@ python3 scripts/kit_sync.py status --folder "<business folder>"
 
 ## 2. Install or Upgrade
 
+Before fetching a kit, use this session's download check. If untested, run `../caiman/scripts/setup_check.py` as above with `--check-download` where the kit runs. On a proxy refusal, follow [the download instructions](../caiman/references/setup-check.md). A local zip installs without network access. Report downloads still need a successful recheck in a new task.
+
 - **Single folder:** fetch the kit via `get_kit_download` and run:
   ```bash
-  python3 scripts/kit_sync.py install --folder "<business folder>" --zip "<downloaded kit.zip>"
+  python3 scripts/kit_sync.py install --folder "<business folder>" --zip "<downloaded kit.zip>" --max-seconds 60
   ```
-- **Multi-brand workspace:** iterate each brand via `python3 ../caiman/scripts/workspace.py update-plan --workspace "<folder>"` and `python3 ../caiman/scripts/workspace.py update --workspace "<folder>"`, keeping brands isolated.
+  When `get_kit_download` supplies a SHA-256, include `--sha256 "<server checksum>"`. If verification fails, get a fresh download.
+- **Multi-brand workspace** · Run `python3 ../caiman/scripts/workspace.py update-plan --workspace "<folder>"`, then `python3 ../caiman/scripts/workspace.py update --workspace "<folder>" --zip "<downloaded kit.zip>" --max-seconds 60`. Repeat `--zip` for each membership needed. Keep brands isolated.
+- **Unfinished install** · A partial exit 1 or `refresh_pending` means the upgrade still has work to do. Check each affected brand for a prerequisite, complete it, then follow `resume_command` or repeat the same install. Check status again. Use recommendations only after the refresh finishes.
 - **Upgrades:** `kit_sync.py` runs `RUNTIME_UPDATE.py` on VIP (preserving settings/schedules) and archives unchanged retired skills/guides to `_previous-kit/<date>/` while naming any member-edited files.
 
 ## 3. Move Aside Unmanaged Copies (With Member Approval)

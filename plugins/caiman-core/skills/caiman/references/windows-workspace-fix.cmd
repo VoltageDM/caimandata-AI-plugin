@@ -33,7 +33,6 @@ $stamp = Get-Date
 # ------------------------------------------------------------------ permission (one Windows prompt)
 $isAdmin = $false
 try { $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch {}
-if ($env:CCW_ASSUME_ADMIN -eq 'test-only') { $isAdmin = $true }
 if (-not $isAdmin -and $env:CCW_ARG -ne 'elevated') {
     Write-Host ''
     Write-Host 'Windows will ask for permission to make changes. Click Yes.'

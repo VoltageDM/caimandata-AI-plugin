@@ -11,7 +11,7 @@ You lead the work; the member makes the decisions. Never hand members a menu of 
    - **Private facts:** 90-day goals, landed COGS, lead-time parts, supplier/MOQ, launches, discontinued SKUs, standing rules.
    - **Member-only clicks:** approval prompts, connecting Amazon in the portal, enabling network access if a download was refused, or Seller Central downloads on GLS+.
 4. **Keep moving while waiting** on queued reports or member answers; missing data stays `missing` / `—`, never `0`.
-5. **Output contract (`operator-output`):** Every reply uses the fixed 4-block `<=250`-word operator brief (`### Bottom Line`, `### Your Go`, `### Decisions`, 1-line `Fresh review:` footer) with 2-line Go cards and explicit `$` labels (`GO_CARDS.py lint-brief`). Never publish a Caiman Dashboard as a Claude artifact — always build `DASHBOARD.py` (`Caiman Dashboard.html`) and `PUBLISH_BRIEF.py` JSON for the Caiman App.
+5. For Daily Check and Weekly Review, follow `operator-output` for the brief, Go cards and dashboard. Never publish a Caiman Dashboard as a Claude artifact.
 
 ## 2. Pull vs Ask
 
@@ -23,9 +23,12 @@ You lead the work; the member makes the decisions. Never hand members a menu of 
 | Amazon Ads | `list_*`, `analytics_*` (60–95d), `export_ads_objects` | Same |
 | Search Query Performance | `bx_brand_view_sqp` (monthly history + 13 recent weeks) | Member download: Brand Analytics > SQP |
 | Stock, Fees, Returns | `get_fba_inventory` (`details: true`), `get_awd_inventory`, `get_finances`, `get_returns_report`, `get_inventory_ledger` (`Receipts`) | Member downloads (`MANUAL DATA GUIDE.md`) |
-| Landed COGS, lead times, goals, rules | **Ask once** (save via `NEXT_STEP.py set` & `CLIENT_RULES.py set`) | **Ask once** |
+| Landed COGS | Follow “Landed costs” in `PROFIT SOURCES.md`. Update the active source, never start a partial cost file. | Register the cost file per `MANUAL DATA GUIDE.md` |
+| Lead times, goals, rules | **Ask once** (save via `NEXT_STEP.py set` & `CLIENT_RULES.py set`) | **Ask once** |
 
 **Save every read once** inside the business folder and register it (`SOURCE PREPARATION.md`). Later workflows reuse `saved_sources` from `CLIENT_START.py` and pull only what is missing or stale.
+
+**VIP finances.** Use Sales & Traffic for ordered sales and units. Never quote unfiltered `get_finances` totals (`pnl`, `pnl_by_asin`, `by_day`, `summary`). Earlier payments can appear again when released. Follow `PROFIT SOURCES.md` for posted transactions, monthly released cash and weekly itemized releases. Keep the exact arguments and every page. Use Ads reports for spend and never add settlement ad charges again.
 
 ## 3. First Run (Deep Seed)
 
@@ -45,8 +48,8 @@ You lead the work; the member makes the decisions. Never hand members a menu of 
 
 ## 4. Every Returning Session
 
-1. Run `SETUP_CHECK.py`, then `CLIENT_START.py` (with `--new-request` for a distinct new workflow) or `NEXT_STEP.py` for open-ended check-ins (`"what's next?"`, `"continue"`). Unfinished workflows `<7d` old resume automatically; older ones are offered.
-2. Execute the full owning workflow in `.claude/skills/<name>/SKILL.md`, verify outputs (`DELIVERY_CHECK.py`), record `NEXT_STEP.py done`, and present the `<=250`-word `operator-output` brief.
+1. After setup, run `CLIENT_START.py` once with the member's request. Use `open_first.freehand` and the listed skills. For `request_scope.question_only`, answer directly from saved evidence and leave the pending run and Go list unchanged.
+2. For a requested workflow, follow `OUTCOME WORKFLOWS.md`, verify outputs (`DELIVERY_CHECK.py`), record `NEXT_STEP.py done` and present the `operator-output` brief.
 3. **On explicit `go`:** apply only the approved numbered lines (`CHANGE_BATCH.py go --words ...`), read back live, log same day (`CHANGE_BATCH.py close` / `MEMBER_DIRECTED_LOG.py add` on VIP when VIP Machine cannot record it / `outputs/advertising-changes.jsonl` on GLS+), and run `NEXT_STEP.py applied`.
 4. **On plan overrides:** `"skip"` -> `NEXT_STEP.py skip`; `"focus <family>"` -> `NEXT_STEP.py focus`; new target/lead time -> update both `NEXT_STEP.py set` and VIP Machine `change-settings` + `CLIENT_RULES.py set`.
 5. **Yearly cash/order plan:** validate `outputs/stock-plan/<day>/plan-inputs.json` with `plan_check.py` first; surface any `ask_member` gaps instead of handing over placeholders (`>3` margin pts).
@@ -63,3 +66,12 @@ You lead the work; the member makes the decisions. Never hand members a menu of 
 | Script / shell timeout budget | Mac `device_bash` cuts off at `~80s`, Cloud `Bash` at `3m`, Hosted runs at `30m` (`1 GB` RAM) — pass `--max-seconds` (e.g. `60` on Mac, `150` on Cloud) on heavy scripts (`DASHBOARD.py`, `CLIENT_START.py`) and avoid long `sleep`. |
 | No ads running yet | Start with listing quality, then Advertising Structure Review for first campaigns. |
 | Launch requested | Follow [launch-cockpit.md](launch-cockpit.md). |
+
+## 6. Freehand Coordination & Roadmap Holds
+
+Workflows are read-only evidence lenses; Freehand coordinates them so they reinforce each other instead of fighting.
+
+1. **One read-only snapshot first:** For roadmap/status opens, follow `CLIENT_START.py`, run `python3 NEXT_STEP.py open --project-root . --member` and `python3 FREEHAND_DOSSIER.py --project-root .` to see store state, required vs. optional data gaps, active holds, economics, money leaks/overstock, proactive flags, ready/held Go candidates, and live SQLite schema in one pass.
+2. **Lead proactively without waiting for a question:** Give the member the answer in plain language — what is done, the single highest-value next move (why now, who owns it), what is held/waiting (scope, reason, review date), and what would change the plan. Keep unfinished work resumable. If nothing worthwhile remains, say so and name the next check date or trigger (distinguishing automatic checks from member-initiated ones). For new members, offer one natural question in context (*"What would make us change this plan sooner?"*).
+3. **Respect holds while surfacing competing risks:** Never infer scope/reason from a shorthand like *"organic only"* — confirm it first. Save dated member holds with `python3 FREEHAND_DOSSIER.py record-decision --project-root . --id <key> --scope <domains> --status hold --summary "..." --reason "..." --until YYYY-MM-DD` (use `--revise` only on an explicit member revision), or save structured stock-aging comparisons with `python3 NEXT_STEP.py set --project-root . --stock-review '<JSON>'` (same-day stock/age balances, explicit fee source, `--revise-stock-hold` only on explicit revision). Before recommending a wait, check age, sellable units, pace, and fees by SKU; if inventory age data is missing or stale, never assume zero fees — keep other work moving and name the smallest report that unblocks it. A request for a preview never approves a change.
+4. **Unfamiliar Amazon programs & single-pass publish:** Explain unfamiliar terms from verified sources; for ambiguous program acronyms (e.g., `NSI+`), ask for the exact Amazon notice and marketplace before advising enrollment. After recording holds or decisions during a review, run `python3 CAIMAN_CYCLE.py publish --project-root . --max-seconds 60` once so Go lines, Dashboard, Brief, and Next Step stay aligned.

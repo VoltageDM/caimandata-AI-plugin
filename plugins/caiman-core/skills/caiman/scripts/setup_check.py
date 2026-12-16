@@ -5,7 +5,7 @@
       --connector ok|failed|not-connected --connector-brands "<slug,slug,...>" \\
       [--connector-brands-json '<brands as JSON>'] [--connector-error "<text>"] [--no-write] \\
       [--plugin-version <version>] [--live-kit <release> | --live-kit @<saved get_kit_download result>] \\
-      [--download-site ok|blocked|down [--download-error "<text>"]]
+      [--check-download | --download-site ok|blocked|down [--download-error "<text>"]]
   python3 setup_check.py --project-root "<business folder>" --flags-only [--plugin-version <version>]
 
 Before it runs, Claude calls the Caiman connector's list_brands and passes what it got: ok and the brand
@@ -40,9 +40,9 @@ versions it was raised on, "(on: Caiman 0.3.43, kit 80)" before its ending; the 
 part to write (line_part), the sender passes a line's versions as the flag's, and says in its details when they differ
 from the sending session's ("raised on ...; sent from ...").
 
-With --download-site (Caiman 0.3.32: what Claude's test of Caiman's download site, tools.caimandata.ai, found where the
-kit's scripts run), a refusal is a problem line with the member's one click (Claude's network setting for code), and the
-Kit and VIP Machine lines say what waits for it instead of promising an update or a refresh that can't run. The site
+With --check-download, test https://tools.caimandata.ai/ once where the kit runs, without a signed link or any
+business data. With --download-site, use a test result supplied by the caller instead. A proxy refusal is a problem
+line with the member's next step. The Kit and VIP Machine lines say what waits for it. The site
 down (Caiman 0.3.42: --download-site down, or a server's 5xx answer passed as blocked) is an attention line that says
 it's Caiman's side and nothing on the member's side changes, with the same lines on what waits. With --connector
 not-connected (Caiman 0.3.48: no Caiman connector tools are listed) the connection is the member's one ask: its line
@@ -63,7 +63,7 @@ and, when the folder has a .caiman folder, the same result for the kit's scripts
 (the checks' statuses and this business's Amazon connections; NEXT_STEP.py asks the member for a connection
 that's off). Neither with --no-write. The status shows the computer's local time; on a computer whose clock is
 set to UTC (the Claude app's Linux workspace, a cloud task) it shows the member's or the Amazon account's time
-zone when the folder records one, else says UTC. It changes nothing else and never uses the network. It exits
+zone when the folder records one, else says UTC. Only --check-download makes a network request. It exits
 0, or 2 when the arguments are wrong. A copy of this file run away from the plugin (for example on the
 member's computer) can't read the plugin's version: pass it with --plugin-version.
 
@@ -79,6 +79,7 @@ import argparse
 import datetime as dt
 import errno
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -86,6 +87,8 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -221,18 +224,28 @@ def folder_bytes(folder, limit=200000, max_seconds=5.0):
     if cap is not None and cap <= 0:
         return 0
     stop_at = (time.monotonic() + cap) if cap is not None else None
+    stack = [str(folder)]
     try:
-        for base, _dirs, files in os.walk(str(folder)):
+        while stack:
             if stop_at is not None and time.monotonic() >= stop_at:
                 return total
-            for name in files:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    entries = list(it)
+            except OSError:
+                continue
+            for entry in entries:
                 try:
-                    total += os.stat(os.path.join(base, name)).st_size
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+                    else:
+                        total += entry.stat(follow_symlinks=True).st_size
+                        count += 1
+                        if count >= limit or (stop_at is not None and (count & 255) == 0 and time.monotonic() >= stop_at):
+                            return total
                 except OSError:
                     continue
-                count += 1
-                if count >= limit or (stop_at is not None and (count & 255) == 0 and time.monotonic() >= stop_at):
-                    return total
     except OSError:
         pass
     return total
@@ -660,11 +673,13 @@ def plural(count, one, many):
     return one if count == 1 else many
 
 
-def run_program(command, cwd, seconds):
+def run_program(command, cwd, seconds, extra_env=None):
     """(exit code, stdout, stderr, None), or (None, '', '', why) when it couldn't start or didn't finish in time.
 
     Children run with -B and PYTHONDONTWRITEBYTECODE, so they leave no __pycache__ in the member's folder."""
     env = dict(os.environ)
+    if extra_env:
+        env.update(extra_env)
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     env['PYTHONIOENCODING'] = 'utf-8'
     try:
@@ -934,6 +949,16 @@ def kit_result(verdict, tier, number, plugin, details, leftovers=None, locked=No
     details = dict(details, kit_verdict=verdict)    # Caiman 0.3.38: the folder's next step for the portal reads it
     said = 'kit-sync status: {}'.format(verdict) if details.get('source') == 'kit-sync status' else (
         'From the files ({}): {}'.format(details.get('source'), verdict))
+    if verdict == 'refresh_pending':
+        prerequisite = text_value(details.get('prerequisite'))
+        return make_check(
+            'kit', 'Kit', ATTENTION,
+            'The {} files are installed. The refresh still needs to finish before using recommendations.'.format(name),
+            next_step=(prerequisite or 'Check the pending step in kit-sync status. Follow its instructions and '
+                      'repeat the same install.') + ' On a scheduled run, report the unfinished refresh and leave '
+                      'recommendations open.',
+            member_next=prerequisite or 'Finish the pending kit update before using recommendations.',
+            short='kit refresh pending', details=details)
     if verdict == 'current' and not leftovers:
         return make_check('kit', 'Kit', OK, 'Your {} is up to date.'.format(name), details=details)
     if verdict == 'current':
@@ -1034,12 +1059,16 @@ def kit_result(verdict, tier, number, plugin, details, leftovers=None, locked=No
 def kit_from_status(data, tier, plugin):
     verdict = text_value(data.get('status')) or 'unknown'
     installed = as_dict(data.get('installed'))
+    if verdict in ('current', 'newer') and (data.get('refresh_pending') or installed.get('refresh_pending')):
+        verdict = 'refresh_pending'
     tier = tier or norm_tier(installed.get('tier'))
     number = text_value(installed.get('version'))
     core = text_value(installed.get('core_version'))
     plugin = text_value(data.get('plugin_version')) or plugin
     details = {'source': 'kit-sync status', 'kit_sync_status': verdict, 'tier': tier, 'kit_version': number,
                'kit_core_version': core, 'plugin_version': plugin, 'kit_sync_message': data.get('message')}
+    if verdict == 'refresh_pending':
+        details['prerequisite'] = text_value(data.get('prerequisite')) or text_value(installed.get('prerequisite'))
     if verdict == 'current' and not text_value(data.get('plugin_version')):
         verdict = compare_versions(core, plugin)    # kit-sync couldn't see the plugin, so it didn't compare
         details['compared_by'] = 'setup_check.py'
@@ -1108,7 +1137,12 @@ def kit_from_files(root, tier, plugin, why):
     number = text_value(manifest.get('version'))
     core = text_value(manifest.get('core_version')) or text_value(as_dict(manifest.get('plugin')).get('version'))
     details.update(tier=tier, kit_version=number, kit_core_version=core)
-    return kit_result(compare_versions(core, plugin), tier, number, plugin, details)
+    verdict = compare_versions(core, plugin)
+    marker = as_dict(read_json(root / '.caiman' / 'active-guidance.json')) if verdict in ('current', 'newer') else {}
+    if marker.get('refresh_pending'):
+        verdict = details['kit_status'] = 'refresh_pending'
+        details['prerequisite'] = text_value(marker.get('refresh_prerequisite'))
+    return kit_result(verdict, tier, number, plugin, details)
 
 
 def check_kit(root, tier, plugin):
@@ -1126,6 +1160,11 @@ def check_kit(root, tier, plugin):
         elif data.get('status') in ('error', 'needs-confirmation'):
             why = 'kit_sync.py status stopped: {}'.format(one_line(data.get('message'), 300))
         else:
+            if data.get('status') in ('current', 'newer', 'refresh_pending') and not data.get('prerequisite'):
+                marker = as_dict(read_json(root / '.caiman' / 'active-guidance.json'))
+                if marker.get('refresh_pending'):
+                    data['refresh_pending'] = True
+                    data['prerequisite'] = marker.get('refresh_prerequisite')
             return kit_from_status(data, tier, plugin)
     result = kit_from_files(root, tier, plugin, why)
     if program is not None and result['status'] == OK:
@@ -1373,7 +1412,7 @@ NEXT_STEP_REASONS = ('kit_update', 'plugin_update', 'connect_seller_central', 'c
 # The kit check's verdicts that a kit update (kit-sync's install) puts right: kit_update. A kit newer than the plugin is a
 # plugin update; the other kit lines (the other membership's kit, a skills folder Claude can't read or that is locked, a
 # version that couldn't be compared, a check that broke) are other.
-KIT_UPDATE_VERDICTS = ('current', 'missing', 'older', 'skills-missing', 'skills-older', 'vip-machine-older',
+KIT_UPDATE_VERDICTS = ('current', 'refresh_pending', 'missing', 'older', 'skills-missing', 'skills-older', 'vip-machine-older',
                        'claude-md-older', 'rules-older', 'manifest-unreadable')
 
 
@@ -2911,13 +2950,59 @@ def read_only_reviews(root):
     return sorted(found, reverse=True)
 
 
+def history_for_view(root):
+    """Ask the active kit for current coverage, including changed sources and pending account binding.
+    Older kits without a history planner keep their business-view check. Never infer completion from a failed read."""
+    guide = kit_guide(root)
+    script = guide / 'HISTORY_SEED.py'
+    if not script.is_file():
+        script = kit_script(root, 'HISTORY_SEED.py')
+    if script is None:
+        files = as_dict(as_dict(read_json(guide / 'RELEASE_MANIFEST.json')).get('files'))
+        summary = as_dict(as_dict(read_json(root / 'FIRST_WEEK_STATE.json')).get('support_summary'))
+        if 'HISTORY_SEED.py' not in files and not summary.get('history_seed'):
+            return None
+        return {'error': 'The history checker is missing from the kit.'}
+    tier = folder_tier(script.parent) or folder_tier(root)
+    if not tier or script.is_symlink() or root.resolve() not in script.resolve().parents:
+        return {'error': 'The kit or its history checker could not be verified.'}
+    seconds = _time_left(10)
+    if seconds <= 0:
+        return {'error': 'No time remained to check the history map.'}
+    command = [python_command(), '-B', str(script.resolve()), 'status', '--project-root', str(root.resolve()), '--tier', tier]
+    code, out, _, failed = run_program(command, root, seconds, extra_env={'CAIMAN_HISTORY_READ_ONLY': '1'})
+    answer = json_from(out) or {}
+    if failed or code != 0 or answer.get('schema') != 'caiman.history-seed-status.v1' or type(answer.get('complete')) is not bool:
+        return {'error': failed or 'The kit could not verify the saved history map.'}
+    return {key: answer[key] for key in ('state', 'complete', 'full_history_complete', 'source_categories_accounted_for',
+                                         'source_categories_total', 'stale_categories', 'account_binding_needed') if key in answer}
+
+
 def check_deep_seed(root, zone=None):
     views = business_views(root)
     if views:
         built = dt.datetime.fromtimestamp(views[0][0], dt.timezone.utc)
+        details = {'business_view': views[0][1], 'built_at': built.isoformat(), 'views': len(views)}
+        history = history_for_view(root)
+        if history is not None:
+            details['history'] = history
+            if history.get('error'):
+                details['error'] = history['error']
+                return make_check('deep_seed', 'Deep Seed', ATTENTION,
+                                  "Your business view is saved. Claude couldn't verify your Deep Seed history.",
+                                  next_step='Check the active kit and run HISTORY_SEED.py status for this folder and tier.',
+                                  member_next='Claude checks the saved history map again.',
+                                  short="Deep Seed history could not be verified", details=details)
+            if not history['complete']:
+                return make_check('deep_seed', 'Deep Seed', ATTENTION,
+                                  'Your business view is saved. Deep Seed is still open while Claude maps your history.',
+                                  next_step='Run HISTORY_SEED.py status for this folder and tier. Follow its next_action, '
+                                            'reusing saved reports and pending requests.',
+                                  member_next='Claude checks the remaining history and any changed reports.',
+                                  short='Deep Seed history is unfinished', details=details)
         return make_check('deep_seed', 'Deep Seed', OK,
                           'Deep Seed is done. Your latest business view is from {}.'.format(plain_date(built, zone)),
-                          details={'business_view': views[0][1], 'built_at': built.isoformat(), 'views': len(views)})
+                          details=details)
     reviews = read_only_reviews(root)   # VIP outside US dollars: the read-only review stands in for the business view
     ready = [review for review in reviews if review[3]]
     if ready:
@@ -2967,12 +3052,42 @@ def machine_waits_for_connection(checks):
 DOWNLOAD_HOST = 'tools.caimandata.ai'
 # Caiman 0.3.48 (FLAGS P237): the names the Claude app shows now. A member was sent to "Code execution and file creation",
 # which the updated Settings layout calls "Create and edit files"; the older names follow for an app that still has them.
-DOWNLOAD_SETTING = ("In Claude's Settings, open Capabilities. Under Create and edit files, turn on Use the internet while "
-                    "making files. Then, next to Allowed websites, click Manage and choose Any website, or add {}. An older "
-                    "Claude app calls these Code execution and file creation, Allow network egress and All domains (there a "
-                    "site saves as soon as you add it; there's no Save button). On a Team or Enterprise plan an owner changes "
-                    "it in Organization settings. Then ask Claude to try again, and start a new task if it's still "
-                    "refused.").format(DOWNLOAD_HOST)
+DOWNLOAD_SETTING = ("In Claude, open Settings → Capabilities → Create and edit files. Turn on Use the internet while "
+                    "making files. Under Allowed websites → Manage, add {}. Older versions call this Code execution and "
+                    "file creation → Allow network egress. On Team or Enterprise, ask your organization owner to allow "
+                    "the site. Then start a new task with this folder attached and say “Check my Caiman setup.”").format(
+                        DOWNLOAD_HOST)
+
+
+class NoDownloadRedirects(urllib.request.HTTPRedirectHandler):
+    # A redirect already proves this host answered. Never follow it to a login page or another host.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def probe_download_site():
+    """Check only the public host, through this process's normal proxy. Never save proxy URLs or response bodies."""
+    timeout = _time_left(5)
+    if timeout <= 0:
+        return 'unknown', 'No time left for the download check'
+    try:
+        opener = urllib.request.build_opener(NoDownloadRedirects)
+        with opener.open('https://' + DOWNLOAD_HOST + '/', timeout=timeout) as response:
+            code = response.status
+    except urllib.error.HTTPError as error:
+        code = error.code
+        error.close()
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        # urllib wraps a refused HTTPS CONNECT in URLError, sometimes with only an OSError as its reason.
+        if re.search(r'tunnel (?:connection )?failed[^\n]*\b403\b|403 from proxy after CONNECT', str(error), re.I):
+            return 'blocked', 'Proxy refused CONNECT (403)'
+        return 'unknown', 'Connection failed ({})'.format(type(error).__name__)
+    if 500 <= code < 600:
+        return 'down', 'HTTP {}'.format(code)
+    if code in (401, 403, 407, 429):
+        # An HTTP response from the site is different from a proxy refusing the tunnel.
+        return 'unknown', 'HTTP {}'.format(code)
+    return 'ok', None
 
 
 # Caiman 0.3.42 (a member, Nov 4: "during the 503 it told me to change Claude's network egress setting ... A 503 from the
@@ -2993,17 +3108,26 @@ def site_down(args):
 
 
 def check_download_site(args):
-    """Caiman's download site (Caiman 0.3.32): kit updates and the VIP Machine's weekly refresh (its Ads list exports)
-    download from it. This check never uses the network: Claude tests the site where the kit's scripts run (the setup
-    check guide, "Every session") and passes what it found with --download-site. Only a refusal, or the site down (Caiman
-    0.3.42), gets a line."""
-    if getattr(args, 'download_site', None) not in ('blocked', 'down'):
+    """Render the session's result for each folder, independently of connector authorization."""
+    state = getattr(args, 'download_site', None)
+    if state == 'ok' and getattr(args, 'check_download', False):
+        return make_check('download_site', "Caiman's download site", OK,
+                          'This workspace can reach {}.'.format(DOWNLOAD_HOST), details={'host': DOWNLOAD_HOST})
+    if state == 'unknown':
+        return make_check(
+            'download_site', "Caiman's download site", ATTENTION,
+            "Claude couldn't confirm download access to {} ({}).".format(DOWNLOAD_HOST, args.download_error),
+            next_step='Retry the download check where the kit runs. Continue with available files. Only ask for a '
+                      'network setting change if the proxy refuses the connection.',
+            member_next='Claude will retry the download check. Leave your settings as they are for now.',
+            short='download access is unconfirmed', details={'host': DOWNLOAD_HOST, 'error': args.download_error})
+    if state not in ('blocked', 'down'):
         return None
     error = redact(args.download_error, 200) if text_value(getattr(args, 'download_error', None)) else None
     if site_down(args):
         return make_check(
             'download_site', "Caiman's download site", ATTENTION,
-            "Caiman's download site ({}) isn't answering right now, so kit updates and the VIP Machine's weekly refresh "
+            "Caiman's download site ({}) isn't answering right now, so kit downloads and report refreshes "
             "wait until it's back. Nothing on your side needs changing.".format(DOWNLOAD_HOST),
             next_step=('The test of {} got an answer from Caiman\'s side saying it can\'t serve right now{}: Caiman is down, '
                        'not Claude\'s network setting, so never ask the member to change a network or egress setting over it. '
@@ -3016,17 +3140,16 @@ def check_download_site(args):
             details={'host': DOWNLOAD_HOST, 'error': error, 'down': True})
     return make_check(
         'download_site', "Caiman's download site", PROBLEM,
-        "Claude's network setting blocks Caiman's download site ({}), so kit updates and the VIP Machine's weekly refresh "
-        "can't download what they need.".format(DOWNLOAD_HOST),
-        next_step=('The test of {} where the kit\'s scripts run was refused{}. That is Claude\'s network setting for code, not '
-                   'Caiman: ask for the member\'s click in your first reply (the setup check guide, section 3). Meanwhile a kit '
-                   'update installs from the kit zip in the member\'s Caiman account (on caimandata.ai: Get Caiman, then '
-                   'Advanced, then Download your kit; kit-sync --zip), and the VIP Machine\'s '
-                   'Sponsored Products lists can come from an Ads console bulk file (ADS_BULK_SOURCES.py --bulk-file). Don\'t try '
-                   'to reach the site another way. Run this check again in a new task once the setting is changed.').format(
+        "This workspace blocks downloads from {}. Kit downloads and report refreshes need separate access from the "
+        "Amazon connector.".format(DOWNLOAD_HOST),
+        next_step=('The workspace refused {}{}. Give the member only the download step in member_next first. If already '
+                   'allowed in a new task, ask the network administrator to check the proxy. For a local terminal, '
+                   'check the computer’s network policy. Keep working from saved files. An unopened kit zip from '
+                   'Get Caiman → Advanced works for kit-sync --zip only. Recheck in the new task before resuming '
+                   'downloads.').format(
                        DOWNLOAD_HOST, ' ({})'.format(error) if error else ''),
         member_next=DOWNLOAD_SETTING,
-        short="Claude's network setting blocks Caiman's download site", details={'host': DOWNLOAD_HOST, 'error': error})
+        short='this workspace blocks downloads from ' + DOWNLOAD_HOST, details={'host': DOWNLOAD_HOST, 'error': error})
 
 
 def download_blocked(checks):
@@ -3038,15 +3161,28 @@ def download_blocked(checks):
         return
     word = 'down' if (site.get('details') or {}).get('down') else 'blocked'
     back = "once Caiman's download site is back" if word == 'down' else 'once the download site is allowed'
+    if word == 'blocked' and all(item['status'] == OK for item in checks
+                                 if item['id'] in ('python', 'business_folder', 'connector')):
+        site['lead'] = True
     for item in checks:
-        if item.get('id') == 'kit' and item.get('status') == ATTENTION and str(item.get('member_next') or '').startswith(KIT_UPDATE_NEXT):
+        details = item.get('details') or {}
+        if item['id'] == 'kit' and not details.get('waits_for_connection'):
+            missing = details.get('kit_verdict') == 'missing'
+            if not missing and not item['member_next'].startswith(KIT_UPDATE_NEXT):
+                continue
+            action = 'installs' if missing else 'updates'
             item['member_line'] = (item['member_line'].replace(' Claude updates it now and keeps everything you made.', '')
-                                   .rstrip('.') + ". It can't download while Caiman's download site is {}.".format(word))
-            behind = str(item.get('member_next') or '')[len(KIT_UPDATE_NEXT):].strip()   # Caiman 0.3.43 (P198)
-            item['member_next'] = ('Claude updates the kit {}, or from the kit zip in your Caiman account if you put it in '
-                                   'the business folder; your own files stay as they are.'.format(back)
-                                   + (' ' + behind if behind else ''))
-            item['details'] = dict(item.get('details') or {}, download_blocked=True)
+                                   .replace(' Claude does it for you and keeps everything you made.', ''))
+            item['member_next'] = 'Claude {} the kit {}. Your files stay as they are.'.format(action, back)
+            if details.get('plugin_status') == 'behind':
+                item['member_next'] += ' ' + PLUGIN_BEHIND_MEMBER
+            item['next_step'] = ('Wait for download access before running kit-sync online. An existing local kit zip '
+                                 'can be installed with kit-sync --zip. Then run the setup check again.')
+            item['details'] = dict(details, download_blocked=True)
+        if item['id'] == 'deep_seed' and item['status'] == ATTENTION:
+            item['member_next'] = 'Claude can use saved files now and resume Deep Seed downloads {}.'.format(back)
+            item['next_step'] = ('Use available files for Deep Seed. Leave missing downloads open and recheck access '
+                                 'in the workspace before resuming them.')
         if item.get('id') == 'vip_machine' and (item.get('details') or {}).get('preflight_status') == 'refresh-required':
             waits = "The weekly review can't refresh them while Caiman's download site is {}.".format(word)
             line = item['member_line']
@@ -3059,6 +3195,7 @@ def download_blocked(checks):
                                    else line.rstrip('.') + '. ' + waits)
             item['member_next'] = ("Claude refreshes the VIP Machine's reports at the start of the weekly review {}.".format(
                 back))
+            item['next_step'] = 'Resume the weekly refresh {}. Keep the outstanding reports marked as due.'.format(back)
             item['details'] = dict(item.get('details') or {}, download_blocked=True)
 
 
@@ -3492,16 +3629,13 @@ def check_vip(root, now, zone=None):
         'ratings', 'Star ratings', ATTENTION,
         "Star ratings haven't been recorded in the last 30 days." if stale else
         'Star ratings were last recorded {} and are due again.'.format(days_ago(newest, now, zone)),
-        next_step='{}. Record them with the VIP Machine\'s {} command: no connector tool returns star ratings or '
-                  'rating counts, so read them from each product\'s Amazon page with a browser tool if you have one '
-                  '(the Claude app\'s built-in browser or Claude in Chrome), or ask the member for the two numbers '
-                  'shown under the product title, and say which it was.'.format(
-                      'No star-ratings reading yet' if newest is None else
-                      'Newest star-ratings reading: {} ({} days old{})'.format(
-                          details['newest_collected_at'], details['age_days'],
-                          '; the VIP Machine also lists it as due' if engine_due else ''), RATINGS_COMMAND),
-        member_next='Claude reads your star ratings from your product pages, or asks you for the two numbers shown '
-                    'under each product title.',
+        next_step=('Use a product page only if it is accessible. If Amazon pages are blocked or unavailable, '
+                   'skip the browser and ask the member for the star rating and rating count for each ASIN. '
+                   'Save the numbers with python3 "{1}/engine/vip_machine.py" {0} --root "{1}" --input ratings.json. Give a JSON list with '
+                   'asin, rating, rating_count, read_at (UTC) and read_from set to "member" for supplied numbers '
+                   'or "product_page" for a page you read. Leave page_url out for member answers. '
+                   'Other work can continue while ratings are missing.').format(RATINGS_COMMAND, machine_name),
+        member_next='If Amazon pages are unavailable, share the star rating and rating count for each ASIN.',
         short="star ratings haven't been recorded in the last 30 days" if stale else 'star ratings are due again',
         details=details)]
 
@@ -3834,6 +3968,8 @@ def headline(checks):
                and (item.get('details') or {}).get('headline') is not False]
     if not flagged:
         return "Everything's working."
+    if flagged[0]['id'] == 'download_site' and flagged[0].get('lead'):
+        return flagged[0]['member_line']
     return '{} {} attention: {}.'.format(len(flagged), plural(len(flagged), 'thing needs', 'things need'),
                                          '; '.join(item['short'] or item['member_line'].rstrip('.')
                                                    for item in flagged))
@@ -3874,7 +4010,10 @@ WHERE_WORDS = {
 
 
 def status_text(checks, now, shown=None, where=None):
-    lines = ['# Caiman status', '', '**{}**'.format(headline(checks)), '', checked_words(now, shown), '']
+    hl = headline(checks)
+    if hl == "Everything's working." and any(item.get('status') != OK for item in checks):
+        hl = "Everything's working (routine scheduled reports due below)."
+    lines = ['# Caiman status', '', '**{}**'.format(hl), '', checked_words(now, shown), '']
     if where in WHERE_WORDS:
         lines += ['**Where Claude runs:** ' + WHERE_WORDS[where], '']
     for item in ordered(checks):
@@ -3917,7 +4056,10 @@ def parse_args(argv):
                                                              "connector's get_kit_download gave for a membership (for "
                                                              'example 2026-10-14-vip-v56), or @ and the file holding its '
                                                              'whole result. Give it once per membership in a workspace.')
-    parser.add_argument('--download-site', choices=('ok', 'blocked', 'down'),
+    download = parser.add_mutually_exclusive_group()
+    download.add_argument('--check-download', action='store_true',
+                          help='Test the public download site once from this workspace before setup or refresh.')
+    download.add_argument('--download-site', choices=('ok', 'blocked', 'down'),
                         help="What the test of Caiman's download site (tools.caimandata.ai), where the kit's scripts run, "
                              'found: ok (an answer from the server, even 404), blocked (the network refused it, for example '
                              '"CONNECT tunnel failed, response 403") or down (Caiman 0.3.42: the server answered 500 to 599, '
@@ -3980,6 +4122,10 @@ def run(args):
     if prev_deadline is None and budget is not None and budget > 0:
         _DEADLINE = started + float(budget)
     try:
+        if getattr(args, 'check_download', False) and not getattr(args, 'in_workspace', False):
+            # Resolve once before workspace discovery. Child folders share the result, never a cached past session.
+            args = argparse.Namespace(**vars(args))
+            args.download_site, args.download_error = probe_download_site()
         return _run_inner(args, started)
     finally:
         _DEADLINE = prev_deadline
@@ -3989,7 +4135,8 @@ def _run_inner(args, started):
     now = dt.datetime.now().astimezone()
     now_utc = now.astimezone(dt.timezone.utc)
     root = Path(os.path.abspath(os.path.expanduser(home_expanded(args.project_root.strip()))))
-    brands = workspace_brands(root)
+    in_ws = getattr(args, 'in_workspace', False)
+    brands = [] if in_ws else workspace_brands(root)
     if len(brands) >= 2 or (brands and (root / WORKSPACE_FILE).is_file()):
         return portable_values(run_workspace(args, root, brands, now))
     if len(brands) == 1 and not (root / WORKSPACE_FILE).is_file():
@@ -4018,7 +4165,7 @@ def _run_inner(args, started):
             details={'unknown_flags': [one_line(flag, 60) for flag in args.unknown_flags[:10]],
                      'this_file': str(Path(__file__).resolve())}))
     folder = guarded('business_folder', 'Business folder', check_folder, root, args.no_write)
-    if folder['status'] == OK and not brands:
+    if folder['status'] == OK and not brands and not in_ws:
         deeper = workspaces_further_down(root)
         if deeper:
             folder = brands_further_down(root, deeper)
@@ -4201,21 +4348,26 @@ KIT_COPY_NAMES = ('caiman vip - guided kit', 'caiman gls plus - guided kit')
 
 def folder_has_kit(folder):
     """A Caiman kit is in this folder: its release manifest or entitlements, or an older installer's kit pointer."""
-    manifest = as_dict(read_json(folder / 'RELEASE_MANIFEST.json'))
-    if any(manifest.get(key) for key in ('kit', 'tier', 'core_version', 'release')):
+    if (folder / '.caiman' / 'active-guidance.json').is_file():
         return True
     if as_dict(read_json(folder / 'ENTITLEMENTS.json')).get('plan_tier'):
         return True
-    return (folder / '.caiman' / 'active-guidance.json').is_file()
+    manifest = as_dict(read_json(folder / 'RELEASE_MANIFEST.json'))
+    return any(manifest.get(key) for key in ('kit', 'tier', 'core_version', 'release'))
 
 
 def is_brand_folder(folder):
     """True when a subfolder 1-3 levels deep is a brand business folder (kit files, CLIENT_RULES.md, or .caiman/)."""
-    if folder_has_kit(folder):
+    if (folder / '.caiman').is_dir() or (folder / 'CLIENT_RULES.md').is_file():
         return True
-    if (folder / 'CLIENT_RULES.md').is_file():
-        return True
-    return (folder / '.caiman').is_dir()
+    return folder_has_kit(folder)
+
+
+def _scandir_subdirs(folder):
+    with os.scandir(str(folder)) as it:
+        children = [Path(e.path) for e in it if e.is_dir(follow_symlinks=False)]
+    children.sort(key=lambda path: path.name.lower())
+    return children
 
 
 def workspace_brands(root):
@@ -4230,8 +4382,7 @@ def workspace_brands(root):
 
     def walk(folder, depth):
         try:
-            children = sorted((child for child in folder.iterdir() if child.is_dir() and not child.is_symlink()),
-                              key=lambda path: path.name.lower())
+            children = _scandir_subdirs(folder)
         except OSError:
             return
         for child in children:
@@ -4270,8 +4421,7 @@ def workspaces_further_down(root):
 
     def walk(folder, depth):
         try:
-            children = sorted((child for child in folder.iterdir() if child.is_dir() and not child.is_symlink()),
-                              key=lambda path: path.name.lower())
+            children = _scandir_subdirs(folder)
         except OSError:
             return
         for child in children:
@@ -4322,25 +4472,30 @@ def workspace_brand_name(folder):
     """The brand's name as workspace.py names it: the VIP Machine's brand name, else (outside VIP) the brand name in
     GLS_PLUS_CONFIG.json, else the account name the saved source list records, else the folder's name. Caiman 0.3.24: a VIP
     brand whose VIP Machine wasn't set up yet was called by its folder's name (caiman-business)."""
-    values = [as_dict(as_dict(read_json(path)).get('brand')).get('name')
-              for path in (folder / MACHINE_DIR / 'config' / 'brand.json', folder / NESTED_MACHINE_DIR / 'config' / 'brand.json')]
+    for path in (folder / MACHINE_DIR / 'config' / 'brand.json', folder / NESTED_MACHINE_DIR / 'config' / 'brand.json'):
+        val = text_value(as_dict(as_dict(read_json(path)).get('brand')).get('name'))
+        if val and not val.startswith('REPLACE_'):
+            return val
     if folder_tier(folder) != 'vip':
-        values.append(as_dict(as_dict(read_json(folder / 'GLS_PLUS_CONFIG.json')).get('identity')).get('brand_name'))
+        val = text_value(as_dict(as_dict(read_json(folder / 'GLS_PLUS_CONFIG.json')).get('identity')).get('brand_name'))
+        if val and not val.startswith('REPLACE_'):
+            return val
     pointer = as_dict(read_json(folder / '.caiman' / 'active-source-index.json'))
-    identities = [as_dict(pointer.get('identity'))]
+    val = text_value(as_dict(pointer.get('identity')).get('account_label'))
+    if val and not val.startswith('REPLACE_'):
+        return val
     target = inside(folder, pointer.get('path'))
     if target is not None:
-        identities.append(as_dict(as_dict(read_json(target)).get('identity')))
-    identities.append(as_dict(as_dict(read_json(folder / 'SOURCE_CAPTURES.json')).get('identity')))
-    values += [identity.get('account_label') for identity in identities]
-    for value in values:
-        value = text_value(value)
-        if value and not value.startswith('REPLACE_'):
-            return value
+        val = text_value(as_dict(as_dict(read_json(target)).get('identity')).get('account_label'))
+        if val and not val.startswith('REPLACE_'):
+            return val
+    val = text_value(as_dict(as_dict(read_json(folder / 'SOURCE_CAPTURES.json')).get('identity')).get('account_label'))
+    if val and not val.startswith('REPLACE_'):
+        return val
     return folder.name
 
 
-def _workspace_left_out(root, folders):
+def _workspace_left_out(root, folders, brand_names=None):
     """Caiman 0.4.1 (FLAGS P495): filter out folders named in CAIMAN WORKSPACE.json's `leave_out` list or in a
     "Brands left out:" rule line of WORKSPACE RULES.md so excluded brands never pollute the setup-check headline."""
     root = Path(root)
@@ -4398,6 +4553,8 @@ def _workspace_left_out(root, folders):
     kept, excluded = [], []
     for folder in folders:
         bname = workspace_brand_name(folder)
+        if brand_names is not None:
+            brand_names[folder] = bname
         try:
             rel_s = folder.relative_to(root).as_posix()
         except ValueError:
@@ -4420,7 +4577,8 @@ def run_workspace(args, root, folders, now):
     """The check for each brand in its own business folder (each saves its own CAIMAN STATUS.md), and one answer
     and one CAIMAN STATUS.md for the workspace folder."""
     started = time.monotonic()
-    folders, left_out_names = _workspace_left_out(root, folders)
+    brand_names = {}
+    folders, left_out_names = _workspace_left_out(root, folders, brand_names=brand_names)
     brands, reports, with_ids, flag_lists = [], [], [], []
     # Skills named like the kits' that load from outside the business folders are the session's, not one brand's:
     # checked once here, and recorded in each brand's .caiman/setup-check.json.
@@ -4470,7 +4628,7 @@ def run_workspace(args, root, folders, now):
         chk_by_id = {c.get('id'): c for c in (result.get('checks') or []) if isinstance(c, dict) and c.get('id')}
         kit_det = as_dict(as_dict(chk_by_id.get('kit')).get('details'))
         conn_det = as_dict(as_dict(chk_by_id.get('connector')).get('details'))
-        brands.append({'name': workspace_brand_name(folder), 'folder': shown, 'business_folder': str(folder),
+        brands.append({'name': brand_names.get(folder) or workspace_brand_name(folder), 'folder': shown, 'business_folder': str(folder),
                        'status': result.get('status'), 'headline': result.get('headline'), 'tier': result.get('tier'),
                        'kit': kit_det.get('kit') or result.get('tier'),
                        'kit_version': kit_det.get('kit_version') or kit_det.get('kit_number'),
@@ -4502,10 +4660,11 @@ def run_workspace(args, root, folders, now):
                                                       for brand in flagged), unchecked_note)
         if outside:
             line += ' Also: {}.'.format(outside['short'])
+    rp = report_puller_for(root)
     result = {'status': status, 'headline': line, 'checked_at': now.isoformat(), 'workspace': str(root),
               'workspace_mode': True, 'business_folder': None, 'tier': None, 'brands': brands,
               **({'left_out': left_out_names} if left_out_names else {}),
-              **({'report_puller': report_puller_for(root)} if report_puller_for(root) else {}),
+              **({'report_puller': rp} if rp else {}),
               'checks': [{key: outside[key] for key in ('id', 'label', 'status', 'member_line', 'member_next', 'next_step',
                                                         'details')}] if outside else [],
               'next_step': ('This folder holds {} business folders (a Caiman workspace), so each brand was checked in its '
@@ -4720,21 +4879,25 @@ def work_in_flight_of(home):
         except ValueError:
             meta = {}
     count = lambda key: meta.get(key) if isinstance(meta.get(key), int) and not isinstance(meta.get(key), bool) else None  # noqa: E731
-    newest, seen = None, 0
-    try:
-        records = sorted((home / 'workspace-runs').glob('*.json'))
-    except OSError:
-        records = []
-    for record in records:
-        data = as_dict(read_json(record))
-        if data.get('schema') != 'caiman.workspace-run.v1':
-            continue
-        seen += 1
-        stamp = text_value(data.get('updated_at')) or text_value(data.get('started_at'))
-        if stamp and (newest is None or stamp > newest):
-            newest = stamp
-    behind = bool(meta) and (seen != (count('runs_seen') if count('runs_seen') is not None else seen)
-                             or (newest or '') != (text_value(meta.get('newest_run_update')) or newest or ''))
+    behind = False
+    if meta:
+        newest, seen = None, 0
+        runs_dir = home / 'workspace-runs'
+        try:
+            with os.scandir(str(runs_dir)) as it:
+                run_paths = [Path(e.path) for e in it if e.name.endswith('.json') and e.is_file(follow_symlinks=True)]
+        except OSError:
+            run_paths = []
+        for record in run_paths:
+            data = as_dict(read_json(record))
+            if data.get('schema') != 'caiman.workspace-run.v1':
+                continue
+            seen += 1
+            stamp = text_value(data.get('updated_at')) or text_value(data.get('started_at'))
+            if stamp and (newest is None or stamp > newest):
+                newest = stamp
+        behind = (seen != (count('runs_seen') if count('runs_seen') is not None else seen)
+                  or (newest or '') != (text_value(meta.get('newest_run_update')) or newest or ''))
     parts = []
     for key, one, many in (('open_runs', 'open run', 'open runs'), ('waiting_on_owner', 'thing waits on the owner',
                                                                    'things wait on the owner'),

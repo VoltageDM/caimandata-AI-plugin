@@ -622,21 +622,38 @@ def skip_reason(name):
         return 'marked for deletion'
     if low.startswith(('_temp', '_tmp')) or low in ('tmp', 'temp'):
         return 'temporary folder'
+    if low.startswith(('caiman-preview', 'caiman-stability', 'caiman-lean')):
+        return 'a Caiman preview or build folder'
     if 'backup' in low:
         return 'a backup'
     return None
 
 
+def _is_kit_source_repo(folder):
+    """True for a Caiman source repo root (build.py + kits/), never a live brand folder."""
+    return (folder / 'build.py').is_file() and (folder / 'kits').is_dir()
+
+
+def _is_kit_template_dir(folder):
+    """True for an unpacked kit or repo kits/<tier> template with no live business state."""
+    low = folder.name.lower()
+    is_template = (
+        low in KIT_COPY_NAMES
+        or (folder.parent.name.lower() == 'kits' and low in ('vip', 'gls-plus'))
+    )
+    return is_template and not (folder / '.caiman').is_dir() and not (folder / 'CLIENT_RULES.md').is_file()
+
+
 def has_kit(folder):
     """True when the folder holds a Caiman kit: its release manifest or entitlements, or a kit an older installer put
     beside the business files."""
-    manifest = read_json(folder / 'RELEASE_MANIFEST.json')
-    if isinstance(manifest, dict) and any(manifest.get(key) for key in ('kit', 'tier', 'core_version', 'release')):
+    if (folder / '.caiman' / 'active-guidance.json').is_file():
         return True
     entitlements = read_json(folder / 'ENTITLEMENTS.json')
     if isinstance(entitlements, dict) and entitlements.get('plan_tier'):
         return True
-    return (folder / '.caiman' / 'active-guidance.json').is_file()
+    manifest = read_json(folder / 'RELEASE_MANIFEST.json')
+    return isinstance(manifest, dict) and any(manifest.get(key) for key in ('kit', 'tier', 'core_version', 'release'))
 
 
 def too_many_folders_words(root):
@@ -649,11 +666,16 @@ def too_many_folders_words(root):
 
 def is_brand_folder(folder):
     """True when a subfolder 1-3 levels deep is a brand business folder (kit files, CLIENT_RULES.md, or .caiman/)."""
-    if has_kit(folder):
+    if (folder / '.caiman').is_dir() or (folder / 'CLIENT_RULES.md').is_file():
         return True
-    if (folder / 'CLIENT_RULES.md').is_file():
-        return True
-    return (folder / '.caiman').is_dir()
+    return has_kit(folder)
+
+
+def _scandir_dirs(folder, *, follow_symlinks=False):
+    with os.scandir(str(folder)) as it:
+        children = [Path(e.path) for e in it if e.is_dir(follow_symlinks=follow_symlinks)]
+    children.sort(key=lambda p: p.name.lower())
+    return children
 
 
 def discover(root):
@@ -665,7 +687,7 @@ def discover(root):
 
     def walk(folder, depth):
         try:
-            children = sorted((child for child in folder.iterdir() if child.is_dir()), key=lambda p: p.name.lower())
+            children = _scandir_dirs(folder, follow_symlinks=True)
         except OSError as error:
             skipped.append({'folder': rel(root, folder), 'why': "it couldn't be opened ({})".format(
                 error.strerror or error)})
@@ -681,9 +703,11 @@ def discover(root):
                 if why and has_kit(child):
                     skipped.append({'folder': rel(root, child), 'why': why})
                 continue
+            if _is_kit_source_repo(child):
+                skipped.append({'folder': rel(root, child), 'why': 'a Caiman source repository, not a business folder'})
+                continue
             if is_brand_folder(child):
-                if (child.name.lower() in KIT_COPY_NAMES and not (child / '.caiman').is_dir()
-                        and not (child / 'CLIENT_RULES.md').is_file()):
+                if _is_kit_template_dir(child):
                     skipped.append({'folder': rel(root, child), 'why': 'an unpacked kit, not a business folder'})
                     continue
                 found.append(child)
@@ -709,8 +733,7 @@ def deeper_business_folders(root):
 
     def walk(folder, depth):
         try:
-            children = sorted((child for child in folder.iterdir() if child.is_dir() and not child.is_symlink()),
-                              key=lambda p: p.name.lower())
+            children = _scandir_dirs(folder, follow_symlinks=False)
         except OSError:
             return
         for child in children:
@@ -719,9 +742,10 @@ def deeper_business_folders(root):
                 return
             if skip_reason(child.name) is not None:
                 continue
+            if _is_kit_source_repo(child):
+                continue
             if is_brand_folder(child):
-                if not (child.name.lower() in KIT_COPY_NAMES and not (child / '.caiman').is_dir()
-                        and not (child / 'CLIENT_RULES.md').is_file()):
+                if not _is_kit_template_dir(child):
                     key = rel(root, child.parent)
                     parents[key] = parents.get(key, 0) + 1
                 continue
@@ -1390,11 +1414,11 @@ def workspace_section(brands):
         "- **One brand named:** work in that brand's business folder only, exactly as for a single business.",
         # Caiman 0.3.59 (FLAGS F193): a workspace is where the owner's own sessions run, and one of them built A+
         # without opening the A+ skill
-        "- **Route every request before any work on it, and before your first output on it:** run that brand's "
-        "`CLIENT_START.py --project-root <its folder> --goal \"<the request, in the member's words>\"`. Its answer opens "
-        "with `open_first`: the kit skills that cover the request (in that folder's `.claude/skills/`; a session in the "
-        "cloud lists none of them) and the earlier work the folder holds for it. Open the skill, say in your first lines "
-        "which workflow and skills you used, and treat a draft already in the folder as history, never the plan.",
+        "- **Route every request first.** Run that brand's "
+        "`CLIENT_START.py --project-root <its folder> --goal \"<the request, in the member's words>\"`. "
+        "Open the listed skills in that folder's `.claude/skills/` even when a cloud session lists none. "
+        "Use `open_first.freehand` to weigh their evidence and `operator-output` to review recommendations. "
+        "Name the workflow and skills in your first lines. Treat earlier drafts as history.",
         '- **A request for one brand that names none:** ask once: "Which brand, or all of them?"',
         "- **Never mix brands.** One brand's data, files and account IDs never go into another brand's work or folder. "
         "If one brand fails or needs the member's answer, the others carry on; list it at the end.",
@@ -1531,12 +1555,16 @@ def kit_status(folder, seconds=SHORT_SECONDS):
     program = kit_sync_program()
     if program is None:
         return None, 'kit-sync is not next to the caiman skill'
-    code, out, err, failed = run_program([python(), '-B', str(program), 'status', '--folder', str(folder), '--json'],
-                                         folder, seconds)
-    data = json_from(out)
-    if failed or not data or data.get('status') in (None, 'error'):
-        return None, failed or one_line((data or {}).get('message') or err or out, 200)
-    return data, None
+    return kit_status_with(program, folder, seconds)
+
+
+def pending_refresh(folder):
+    marker = as_dict(read_json(folder / '.caiman' / 'active-guidance.json'))
+    return marker if marker.get('refresh_pending') else {}
+
+
+def refresh_pending(folder):
+    return bool(pending_refresh(folder))
 
 
 def setup_step(folder, tier, seconds=SHORT_SECONDS):
@@ -1563,7 +1591,7 @@ def results_due(folder, seconds=SHORT_SECONDS):
     try:
         if due_cache.is_file() and not due_cache.is_symlink() and (time.time() - due_cache.stat().st_mtime) < 12 * 3600:
             cached = read_json(due_cache, 16 * 1024 * 1024)
-            if isinstance(cached, dict) and cached.get('status') == 'ok' and 'due' in cached:
+            if isinstance(cached, dict) and cached.get('status') == 'ok' and not cached.get('partial') and 'due' in cached:
                 return {key: cached.get(key) for key in ('due', 'overdue', 'waiting', 'measured', 'oldest_due_on') if key in cached}, None
     except OSError:
         pass
@@ -1574,25 +1602,38 @@ def results_due(folder, seconds=SHORT_SECONDS):
     code, out, err, failed = run_program([python(), '-B', str(program), 'due', '--brief', '--project-root', str(folder)],
                                          folder, seconds)
     data = json_from(out) or json_from(err)
-    if failed or not data or data.get('status') != 'ok':
+    if data and (data.get('partial') or data.get('status') == 'partial'):
+        return None, (one_line(data.get('next_step') or 'The due check is incomplete.', 190) +
+                      ' Use MEASURE_CHANGES.py due --short --max-seconds 60 for this business until complete.')
+    if failed or code or not data or data.get('status') != 'ok':
         return None, failed or one_line((data or {}).get('error') or err or out, 300)
     return {key: data.get(key) for key in ('due', 'overdue', 'waiting', 'measured', 'oldest_due_on') if key in data}, None
 
 
-def last_weekly_close(folder, machine_rel):
+def last_vip_receipt(folder, machine_rel):
+    """The last recorded VIP close, independent of any newer proposal in the plan."""
+    if not machine_rel:
+        return {}
+    log = folder / machine_rel / 'runs' / 'run_receipts.jsonl'
+    if log.is_symlink() or log.parent.is_symlink() or log.parent.parent.is_symlink():
+        return {}
+    latest, when = {}, None
+    for line in (read_text(log, 64 * 1024 * 1024) or '').splitlines():
+        try:
+            row = as_dict(json.loads(line))
+        except ValueError:
+            continue
+        closed = parse_time(row.get('closed_at'))
+        if closed and (not when or closed >= when):
+            latest, when = row, closed
+    return latest
+
+
+def last_weekly_close(folder, machine_rel, receipt=None):
     """The newest weekly review recorded: a week the VIP Machine closed, or a Weekly Growth Review NEXT_STEP.py recorded."""
-    moments = []
-    if machine_rel:
-        log = folder / machine_rel / 'runs' / 'run_receipts.jsonl'
-        text = read_text(log, 64 * 1024 * 1024) or ''
-        for line in text.splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            closed = parse_time(as_dict(row).get('closed_at'))
-            if closed:
-                moments.append(closed)
+    receipt = last_vip_receipt(folder, machine_rel) if receipt is None else receipt
+    closed = parse_time(receipt.get('closed_at'))
+    moments = [closed] if closed else []
     state = as_dict(read_json(folder / '.caiman' / 'plan' / 'state.json'))
     for item in as_dict(state.get('items')).values():
         item = as_dict(item)
@@ -1623,13 +1664,103 @@ def has_business_view(folder):
     reviews = folder / 'Reviews'
     if not reviews.is_dir():
         return False
-    for current, subfolders, files in os.walk(str(reviews)):
-        if 'operating-view.json' in files or ('review-receipt.json' in files and 'dashboard.json' in files):
+    stack = [str(reviews)]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        has_receipt = False
+        has_dash = False
+        for entry in entries:
+            name = entry.name
+            if name == 'operating-view.json' and not entry.is_dir(follow_symlinks=True):
+                return True
+            if name == 'review-receipt.json' and not entry.is_dir(follow_symlinks=True):
+                has_receipt = True
+            elif name == 'dashboard.json' and not entry.is_dir(follow_symlinks=True):
+                has_dash = True
+            elif entry.is_dir(follow_symlinks=True):
+                stack.append(entry.path)
+        if has_receipt and has_dash:
             return True
     return False
 
 
-def brand_status(root, brand, plugin, quick=False, deadline=None):
+def saved_account_zone(folder, brand, moment):
+    """Use the plugin's saved account settings even in --quick, which must not execute the brand's scripts."""
+    rules = setup_check_rules()
+    if rules:
+        # The display clock can prefer a member's schedule or skip an explicit UTC profile.
+        # NEXT_STEP instead counts decision age from the newest saved Ads profile.
+        inputs = folder / '.caiman' / 'setup-inputs'
+        try:
+            profiles = sorted((p for p in inputs.glob('*.json') if not p.is_symlink()),
+                              key=lambda p: (p.stat().st_mtime, p.name), reverse=True)[:50]
+        except OSError:
+            profiles = []
+        for path in profiles:
+            data = as_dict(read_json(path, 1024 * 1024))
+            result = as_dict(data.get('result'))
+            for source in (data, result, as_dict(data.get('profile')), as_dict(result.get('profile'))):
+                zone = text_value(source.get('timezone'))
+                if (zone and any(source.get(k) for k in ('profile_id', 'country_code', 'currency_code'))
+                        and rules.zone_at(moment, zone) is not None):
+                    return zone
+        saved = rules.shown_zone(folder, moment) or {}
+        if saved.get('whose') == 'account':
+            return saved['zone']
+        return rules.MARKET_ZONES.get(rules.market_code(brand.get('marketplace')))
+    return None
+
+
+def saved_day(moment, zone):
+    rules = setup_check_rules()
+    return (rules.in_zone(moment, zone) if rules and zone else moment.astimezone(dt.timezone.utc)).date()
+
+
+def saved_checks(root, brand, row, today, receipt):
+    """Keep the last Daily Check and any open weekly work separate from last week's closed figures."""
+    check = daily_check_status(root, brand, through=today.isoformat())
+    day = check.get('day')
+    if not day:
+        return
+    current = day == today.isoformat()
+    complete = check.get('status') in ('complete', 'complete_with_reasons') and check.get('may_finish') is True
+    line = one_line(check.get('line'), 360) or ('Daily Check complete.' if complete else 'Daily Check open.')
+    if not complete and check.get('status') in ('complete', 'complete_with_reasons'):
+        line = 'Daily Check completion could not be verified.'
+    line = '{} · {}'.format(day, line)
+    if not current:
+        line = 'No Daily Check saved for {}. Last saved on {}'.format(today.isoformat(), line)
+    row['daily_check'] = {'day': day, 'account_day': today.isoformat(), 'status': check.get('status'), 'current': current,
+                          'may_finish': complete, 'line': line}
+    if not current or not complete:
+        row['alerts'].append(line)
+    close = as_dict(check.get('weekly_close'))
+    if not close or close.get('status') == 'closed' or brand.get('vip_machine') != 'set up':
+        return
+    run = close.get('run_id')
+    week = as_dict(close.get('week'))
+    # A late close of another period cannot clear this one's open review.
+    same_period = week.get('end') and receipt.get('run_id') == 'weekly-' + str(week['end'])
+    if same_period or (run and run == receipt.get('run_id')):
+        return
+    unfinished = check.get('unfinished_work')
+    choices = [check.get('whats_next')] + (unfinished if isinstance(unfinished, list) else [])
+    decision = next((item.get('title') for item in choices
+                     if isinstance(item, dict) and item.get('id') == 'decision:catalog:{}'.format(run)), None)
+    reason = one_line(decision or close.get('words') or 'Finish the weekly review.', 300)
+    window = ' for {} to {}'.format(week['start'], week['end']) if week.get('start') and week.get('end') else ''
+    line = 'Weekly review{} open as of {}. {}'.format(window, day, reason)
+    row['weekly_close'] = {'status': 'catalog_decision' if decision else close.get('status'),
+                           'week': week, 'run_id': run, 'line': line}
+    row['alerts'].append(line)
+
+
+def brand_status(root, brand, plugin, quick=False, deadline=None, receipt=None):
     folder = root / brand['folder'] if brand['folder'] != '.' else root
     row = {'id': brand['id'], 'name': brand['name'], 'folder': brand['folder'], 'tier': brand['tier'],
            'tier_name': brand['tier_name'], 'alerts': []}
@@ -1644,7 +1775,17 @@ def brand_status(root, brand, plugin, quick=False, deadline=None):
         verdict = brand.get('kit_vs_plugin') or compare_kit(brand.get('kit_core_version'), plugin)
         row['kit'] = {'version': brand.get('kit_version'), 'core_version': brand.get('kit_core_version'),
                       'status': verdict, 'needs_update': verdict == 'older', 'checked_by': 'versions only: ' + why}
-    if row['kit']['needs_update']:
+    pending = pending_refresh(folder)
+    if row['kit']['status'] in ('current', 'newer') and pending:
+        row['kit'].update(status='refresh_pending', needs_update=True)
+    if row['kit']['status'] == 'refresh_pending':
+        prerequisite = text_value((kit or {}).get('prerequisite')) or text_value(pending.get('refresh_prerequisite'))
+        if prerequisite:
+            row['kit']['prerequisite'] = prerequisite
+            row['alerts'].append('Kit refresh blocked. ' + prerequisite)
+        else:
+            row['alerts'].append('kit refresh pending, finish the install before using recommendations')
+    elif row['kit']['needs_update']:
         row['alerts'].append('kit needs an update')
     elif row['kit']['status'] == 'newer':
         row['alerts'].append('the Caiman plugin needs an update')
@@ -1657,7 +1798,9 @@ def brand_status(root, brand, plugin, quick=False, deadline=None):
         row['vip_machine_health'] = health
         if health['status'] not in ('healthy', 'ok', 'ready'):
             row['alerts'].append('VIP Machine health: {}'.format(health['status']))
-    closed = last_weekly_close(folder, brand.get('vip_machine_folder'))
+    if receipt is None:
+        receipt = last_vip_receipt(folder, brand.get('vip_machine_folder'))
+    closed = last_weekly_close(folder, brand.get('vip_machine_folder'), receipt)
     row['last_weekly_close'] = stamp(closed) if closed else None
     due, why = (None, 'skipped') if (quick or over()) else results_due(folder)
     row['results'] = due or {'not_checked': why}
@@ -1668,8 +1811,27 @@ def brand_status(root, brand, plugin, quick=False, deadline=None):
         row['last_setup_check'] = {'headline': headline, 'checked': when}
         if not headline.lower().startswith("everything's working"):
             row['alerts'].append('setup check: ' + headline.rstrip('.'))
+    # The saved proposals were prepared before the unfinished kit refresh.
+    if pending or row['kit']['status'] == 'refresh_pending':
+        return row
     last = as_dict(read_json(folder / '.caiman' / 'plan' / 'last-plan.json', 16 * 1024 * 1024))
-    waiting = [item for item in last.get('waiting_on_member') or [] if isinstance(item, dict)]
+    moment = now()
+    zone = saved_account_zone(folder, brand, moment)
+    today = saved_day(moment, zone)
+    saved_checks(root, brand, row, today, receipt)
+    # NEXT_STEP moves decisions to refresh_before_approval after seven account days. A saved plan can be older.
+    waiting = []
+    for item in last.get('waiting_on_member') or []:
+        if not isinstance(item, dict) or item.get('stale'):
+            continue
+        if 'since' not in item:  # Older saved plans only recorded the title and stale flag.
+            waiting.append(item)
+            continue
+        since = parse_time(item.get('since'))
+        if since:
+            delivered = saved_day(since, zone) if 'T' in item['since'] else since.date()
+            if 0 <= (today - delivered).days < 7:
+                waiting.append(item)
     if waiting:
         row['waiting_on_member'] = [one_line(item.get('title'), 120) for item in waiting]
         row['alerts'].append('{} waiting for your decision'.format(plural(len(waiting), 'proposal')))
@@ -1791,7 +1953,7 @@ def cmd_status(args):
 # ---------------------------------------------------------------- plan
 
 # Caiman 0.3.36: a request started more than a week ago (offer_continue) ranks with unfinished work, as a question.
-KIND_RANK = {'continue': 1, 'offer_continue': 1, 'measure': 2, 'setup': 3}
+KIND_RANK = {'continue': 1, 'offer_continue': 1, 'measure': 2, 'results': 2, 'setup': 3}
 
 
 def next_step(folder, seconds):
@@ -1946,13 +2108,19 @@ def cmd_plan(args):
     brands = picked
     order = {brand['id']: index for index, brand in enumerate(brands)}
     steps, waiting, problems, stages, left_out = [], [], [], {}, []
-    older = [brand for brand in brands if brand.get('kit_vs_plugin') == 'older']
     duplicates = {item: alert for alert in alerts if alert['code'] == 'same-brand-two-folders' for item in alert['brands']}
+    refreshing = {}
+    for brand in brands:
+        if brand['id'] not in duplicates:
+            marker = pending_refresh(brand_folder(root, brand))
+            if marker:
+                refreshing[brand['id']] = text_value(marker.get('refresh_prerequisite'))
+    older = [brand for brand in brands if brand.get('kit_vs_plugin') == 'older' or brand['id'] in refreshing]
     # Caiman 0.3.57 (FLAGS F149): the brands' NEXT_STEP.py run side by side (each writes only its own folder), so a run's
     # finish can rebuild the plan across a dozen brands within one command's time
     from concurrent.futures import ThreadPoolExecutor, as_completed
     import time as _time
-    todo = [brand for brand in brands if brand['id'] not in duplicates]
+    todo = [brand for brand in brands if brand['id'] not in duplicates and brand['id'] not in refreshing]
     # Caiman 0.3.58 (FLAGS P374): each brand's answer is kept as it arrives, and a brand answered in the last
     # PLAN_PICKUP_MINUTES by a call that didn't finish isn't asked again. --max-seconds stops asking in time to answer:
     # the plan on disk stays as it is, the answer says which brands are left, and the same command again carries on.
@@ -2017,6 +2185,10 @@ def cmd_plan(args):
                              'why': duplicates[brand['id']]['member_line'] + ' Ask the member which folder is the '
                                     'current one; until then neither is planned.'})
             continue
+        if brand['id'] in refreshing:
+            problems.append({'brand': brand['id'], 'brand_name': brand['name'],
+                             'why': refreshing[brand['id']] or 'Finish the pending kit refresh before planning recommendations.'})
+            continue
         data, why = answers[brand['id']]
         if data is None:
             problems.append({'brand': brand['id'], 'brand_name': brand['name'], 'why': why})
@@ -2035,7 +2207,7 @@ def cmd_plan(args):
                 step['figures_cover'] = 'whole seller account'
             steps.append(step)
         for item in data.get('waiting_on_member') or []:
-            if isinstance(item, dict):
+            if isinstance(item, dict) and not item.get('stale'):
                 waiting.append({'brand': brand['id'], 'brand_name': brand['name'], 'title': item.get('title'),
                                 'since': item.get('since'), 'ask': item.get('ask'), 'stale': bool(item.get('stale'))})
     steps += [brand_scope_step(alert, brands) for alert in scope_alerts]
@@ -2049,7 +2221,7 @@ def cmd_plan(args):
     if older:
         steps.insert(0, {'brand': None, 'brand_name': 'All brands', 'folder': '.', 'position': 0, 'kind': 'kit-update',
                          'class': 0, 'title': 'Update the kit in {}'.format(names([brand['name'] for brand in older])),
-                         'why': "Their kits are older than this Caiman plugin, and each workflow runs on the brand's kit.",
+                         'why': "A kit update or an unfinished refresh needs attention before recommendations are ready.",
                          'workflow': 'kit-update', 'family': None, 'goal': 'Update all my brands.',
                          'what_you_get': 'Each brand on the current kit, with every file you made kept.',
                          'needs_from_member': [], 'agent_command': None})
@@ -2255,37 +2427,38 @@ def brand_summary_file(root, name, brand_id):
     return root / RUNS / name / (brand_id + '.md')
 
 
-def daily_check_status(root, entry, since=None):
+def daily_check_status(root, entry, since=None, through=None):
     """A brand's Daily Check completeness answer for this run (the kit's DAILY_CHECK.py status, Caiman 0.3.55): its day
     and what it said. since: when this run started on the brand. A list made before that is another day's check, and a
     brand with no list has nothing that says all of it was done: both are status no_list with their own line (the one
     review, Nov 19, 2026: yesterday's "complete" was counted as today's, and a brand with no list was left out of the
-    count). A status taken of an earlier list of the day (the list was made again since) is not_checked."""
+    count). A status taken of an earlier list of the day (the list was made again since) is not_checked.
+    For a workspace snapshot, through is the account day. A future or undated status cannot close that day."""
     base = brand_folder(root, entry) / 'Reports' / 'daily-check'
     try:
-        days = sorted(d.name for d in base.iterdir() if (d / 'plan.json').is_file())
+        dirs = () if base.is_symlink() or base.parent.is_symlink() else base.iterdir()
+        days = sorted(d.name for d in dirs if DAY_RE.fullmatch(d.name) and (through is None or d.name <= through)
+                      and not d.is_symlink() and (d / 'plan.json').is_file() and not (d / 'plan.json').is_symlink())
     except OSError:
         days = []
     if not days:
         return {'status': 'no_list', 'may_finish': False, 'day': None,
                 'line': 'No list of the day\'s reads was made (DAILY_CHECK.py plan), so nothing says whether all of it was done.'}
-    try:
-        plan = json.loads((base / days[-1] / 'plan.json').read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        plan = None
-    plan = plan if isinstance(plan, dict) else {}
+    plan = as_dict(read_json(base / days[-1] / 'plan.json'))
     made = parse_time(plan.get('made_at'))
     if since is not None and made is not None and made < since:
         return {'status': 'no_list', 'may_finish': False, 'day': days[-1],
                 'line': 'No list of the day\'s reads was made in this run (the newest is of {}), so nothing says whether all '
                         'of it was done.'.format(days[-1])}
-    try:
-        status = json.loads((base / days[-1] / 'status.json').read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        status = None
+    path = base / days[-1] / 'status.json'
+    status = None if path.is_symlink() else read_json(path)
     if not isinstance(status, dict):
         status = {'may_finish': False, 'status': 'not_checked',
                   'line': 'Daily Check not checked: its reads were listed and DAILY_CHECK.py status was never run.'}
+    elif through and (not plan or plan.get('date', days[-1]) != days[-1] or status.get('date', days[-1]) != days[-1]
+                      or (plan.get('made_at') and not status.get('plan_made_at'))):
+        status = {'may_finish': False, 'status': 'not_checked',
+                  'line': 'The saved Daily Check status could not be matched to the list for this day.'}
     elif plan.get('made_at') and status.get('plan_made_at') not in (None, plan.get('made_at')):
         status = {'may_finish': False, 'status': 'not_checked',
                   'line': 'Daily Check not checked: its list of reads was made again after DAILY_CHECK.py status was run.'}
@@ -2338,7 +2511,9 @@ def all_runs(root):
     """[(path, run)] newest first."""
     found = []
     try:
-        paths = sorted((root / RUNS).glob('*.json'))
+        with os.scandir(str(root / RUNS)) as it:
+            paths = sorted((Path(e.path) for e in it if e.name.endswith('.json') and e.is_file(follow_symlinks=True)),
+                           key=lambda p: p.name)
     except OSError:
         paths = []
     for path in paths:
@@ -2838,8 +3013,8 @@ def workflow_start(root, data, entry, workflow, folder, guide):
             if takes_trigger:                       # before --goal, so the goal stays the last argument
                 argv[4:4] = ['--trigger', 'schedule' if data.get('scheduled') else 'workspace']
             task['start'] = {'program': python(), 'argv': argv, 'shell': command_line(argv),
-                             'how': ("Run it for this brand, then do the {} as CLIENT_START.py and this brand's own kit say "
-                                     "(the caiman skill, sections 4 and 5), in this brand's folder only.").format(
+                             'how': ("Run it for this brand. Use open_first.freehand across the selected skills. "
+                                     "Follow this brand's OUTCOME WORKFLOWS.md for the {}.").format(
                                  label if kind == 'kit' else 'request')}
         else:
             task['problem'] = ("This brand's kit has no CLIENT_START.py, so the workflow can't start here. Record the brand "
@@ -2862,14 +3037,20 @@ def workflow_start(root, data, entry, workflow, folder, guide):
         # Caiman 0.3.40 (FLAGS F30a): the brand's own SETUP_CHECK.py when its kit is this plugin's version (the same
         # file, and it runs where the folder is, as in a task in the cloud); otherwise this plugin's, which says what to do.
         version = plugin_version()
-        core = text_value(as_dict(read_json(folder / 'RELEASE_MANIFEST.json')).get('core_version'))
+        manifest = as_dict(read_json(folder / 'RELEASE_MANIFEST.json'))
+        core = text_value(manifest.get('core_version'))
+        kits = as_dict(read_json(HERE.parent / 'references/kits.json'))
+        expected = as_dict(kits.get('source_tree_sha256')).get(manifest.get('kit'))
+        same_revision = not expected or manifest.get('source_tree_sha256') == expected
         copy = folder / 'SETUP_CHECK.py'
-        if version and core and parse_version(core) and parse_version(core) == parse_version(version) and copy.is_file():
+        if (version and core and parse_version(core) and parse_version(core) == parse_version(version)
+                and same_revision and copy.is_file()):
             argv = [str(copy), '--plugin-version', version]
         else:
             argv = [str(HERE / 'setup_check.py')]
         argv += ['--project-root', str(folder), '--connector', '<ok|failed|not-connected>',
-                 '--connector-brands-json', '@<file with the brands list_brands returned>', '--where', '<cloud|computer>']
+                 '--connector-brands-json', '@<file with the brands list_brands returned>', '--where', '<cloud|computer>',
+                 '--check-download']
         task['start'] = {'program': python(), 'argv': argv, 'shell': command_line(argv),
                          'how': ('Call list_brands once for the whole run, save its brands in a file and reuse it for every '
                                  "brand (the setup check guide, \"Every session\"). Pass on this brand's headline.")}
@@ -2893,9 +3074,42 @@ def workflow_rules(root, data, entry, workflow, guide):
                      'review" heading, one "- " bullet per item with its numbers and window; it is not a proposal. Save '
                      'the check in Reviews/daily/ named for the '
                      'account\'s date (YYYY-MM-DD.md), where the weekly review reads it.')
+        if (guide / 'CAIMAN_CYCLE.py').is_file():
+            rules.append("Follow OUTCOME WORKFLOWS.md section 2 in this business folder. Use --project-root . and "
+                         "the original CLIENT_START.py daily_check.date for YYYY-MM-DD, even after midnight. "
+                         "Run DAILY_CHECK.py plan --date YYYY-MM-DD --max-seconds 60. Reuse matching task.reports IDs, "
+                         "save outstanding reads and check DAILY_CHECK.py status --date YYYY-MM-DD. When may_finish is true, "
+                         "run CAIMAN_CYCLE.py daily --project-root . --date YYYY-MM-DD --max-seconds 60 --dossier. "
+                         "Follow resume_command only on partial. Stop on error and report failed_stage. "
+                         "Complete Freehand review in operator-output. Record every rejected card with CAIMAN_CYCLE.py publish "
+                         "--project-root . --date YYYY-MM-DD --hold <full IDs> --reason <why> before handoff. "
+                         "After any standalone dashboard rebuild run CAIMAN_CYCLE.py publish. Match the remaining "
+                         "CHANGE_BATCH.py go-options to the review and run DAILY_CHECK.py verify --strict --date YYYY-MM-DD.")
+            return rules
+        if (guide / 'GO_LINES.py').is_file() and 'after_reads' in (read_text(guide / 'DAILY_CHECK.py') or ''):
+            rules.append("Follow section 2 of this brand's OUTCOME WORKFLOWS.md. Run the kit's scripts with Python "
+                         "in this business folder, using --project-root . on every command. Use the original "
+                         "daily_check.date from CLIENT_START.py for YYYY-MM-DD, including after midnight. On a partial result, "
+                         "resolve any prerequisite in next_step, then follow resume_command before moving on. "
+                         "Run DAILY_CHECK.py plan --date YYYY-MM-DD --max-seconds 60 for the full reads_to_make, "
+                         "nested calls and optional_reads. Reuse task.reports IDs for matching calls and follow "
+                         "the plan's save commands. "
+                         "Keep missing days and unanswered reads explicit. Recheck DAILY_CHECK.py status --date YYYY-MM-DD "
+                         "and open this brand's summary with its line. When may_finish is true, resume any unfinished "
+                         "stop check first, then run the returned after_reads commands in order. "
+                         "Then run STOP_LINES.py check --date YYYY-MM-DD --max-seconds 60. If partial, repeat "
+                         "the same dated check until complete. "
+                         "Report its crossed lines, unread checks and the change results including scoreboard.words. "
+                         "Rebuild DASHBOARD.py --today YYYY-MM-DD --max-seconds 60 with the stop results. "
+                         "If inputs change, repeat after_reads, the stop check and the rebuild. Follow Freehand in "
+                         "operator-output on the current Go list. After midnight, include its dashboard refresh "
+                         "without --today for current decisions. Run PUBLISH_BRIEF.py write --max-seconds 60. "
+                         "Run DAILY_CHECK.py verify --strict --date YYYY-MM-DD before handoff and after a combined "
+                         "weekly review. Keep a partial or unverified check open.")
+            return rules
         if (guide / 'DAILY_CHECK.py').is_file():
             # Caiman 0.3.55: the task names the list too (the one review, Nov 19, 2026: only the brand's start did)
-            rules.append('A Daily Check is all of it: the day\'s reads are one numbered list (DAILY_CHECK.py plan; the '
+            rules.append('A Daily Check is all of it: the day\'s reads are one numbered list (DAILY_CHECK.py plan with --max-seconds 60 where supported, follow resume_command; the '
                          'brand\'s start makes it). Make every read it numbers, then run DAILY_CHECK.py status and open '
                          'the brand\'s summary with its line as it is; done is refused while it says not complete.')
         if (guide / 'STOP_LINES.py').is_file():
@@ -2969,6 +3183,27 @@ def workflow_rules(root, data, entry, workflow, guide):
                          "changes nothing in the account. Say in this brand's summary what the page still lacks, as the "
                          "build's answer says it (a figure not read is missing, never 0). The run's finish puts the "
                          "brands' pages together; publishing or deploying a page is not part of this run.")
+    if workflow in ('weekly-growth-review', 'advertising-weekly-review', 'vip-weekly-loop'):
+        if workflow == 'advertising-weekly-review' and (guide / 'FINISH_LOCAL_WEEK.py').is_file():
+            rules.append("This is the Advertising Weekly Review. Reuse matching saved reports and follow the "
+                         "advertising skill for gaps. Keep the weekly close separate. Follow each resume_command "
+                         "and keep a partial review open.")
+            return rules
+        if (guide / 'CAIMAN_CYCLE.py').is_file() and workflow != 'advertising-weekly-review':
+            rules.append("Follow section 3 of OUTCOME WORKFLOWS.md. Resume the same run and stop on error. "
+                         "For GLS+ use saved exports, MARGIN.py and GROWTH_REVIEW.py, then CAIMAN_CYCLE.py publish "
+                         "--kind weekly_review. For VIP run CAIMAN_CYCLE.py weekly with that week's run ID, scorecard "
+                         "and reads when ready. Complete Freehand review before handoff.")
+            return rules
+        if entry.get('tier') == 'gls-plus':
+            rules.append("Use this brand's manual data guide for outstanding downloads. For a Weekly Growth Review "
+                         "follow section 3 in OUTCOME WORKFLOWS.md, including MARGIN.py. Follow each resume_command. "
+                         "Keep a partial review open.")
+            return rules
+        rules.append("Use --max-seconds 60 for WEEKLY_REFRESH.py finish, MONEY_LEAKS.py, GROWTH_REVIEW.py, DASHBOARD.py and PUBLISH_BRIEF.py write when supported. "
+                     "Follow each resume_command. At catalog_decision, follow while_waiting for independent work, "
+                     "show all affected offers and get the member's SKU choice before closing. Keep unanswered "
+                     "products open. Never close on a partial review.")
     return rules
 
 
@@ -2981,6 +3216,41 @@ def workflow_rules(root, data, entry, workflow, guide):
 
 SUITE_DONE = ('delivered', 'complete', 'applied', 'measured')
 _WEEK_LOOKS = {}
+
+CHANGES_READ_INPUTS = (
+    "Use MEASURE_CHANGES.py in task.guide_folder with --project-root set to this brand's folder. Run due --short "
+    "--max-seconds 60, repeating if partial. Make the reads it names that the week's refresh didn't save. ")
+CHANGES_READ_OUTCOMES = (
+    "Run measure --all-due --record --max-seconds 60. Follow each resume_command through summary --skip-due, "
+    "including after exit 1 or summary_pending on exit 0. Only then run the start's digest and follow its "
+    "resume_command until complete. If a partial run or pending summary cannot resume, keep the step open.")
+CHANGES_READ_SEQUENCE = CHANGES_READ_INPUTS + CHANGES_READ_OUTCOMES
+
+LEGACY_CHANGES_READ_SEQUENCE = (
+    "Use this brand's MEASURE_CHANGES.py with --project-root set to its folder. Run due --short --max-seconds 60 "
+    "and make the reads it names. Then run measure --all-due --record --max-seconds 60. This older kit updates "
+    "learning during recording. Use only the options its own help lists. If incomplete, keep the step open. "
+    "Run the digest only after recording completes.")
+
+
+def changes_read_sequence(guide):
+    # Scheduled runs keep their own kit. Check its parser even when a pilot
+    # happens to share a version number with a later build.
+    script = read_text(guide / 'MEASURE_CHANGES.py') or ''
+    if '--skip-due' not in script:
+        return LEGACY_CHANGES_READ_SEQUENCE
+    if (folder_tier(guide) == 'gls-plus' or not (guide / 'DASHBOARD.py').is_file()
+            or not (guide / 'MONEY_LEAKS.py').is_file()):
+        return CHANGES_READ_SEQUENCE
+    instructions = (CHANGES_READ_INPUTS +
+                    "Unless both already reflect today's latest inputs, run DASHBOARD.py --max-seconds 60 and then "
+                    "MONEY_LEAKS.py --save --max-seconds 60 from the same kit with --project-root set to this brand's "
+                    "folder. Finish each resume_command before recording. " + CHANGES_READ_OUTCOMES)
+    if 'economics_warning' in script:
+        instructions += (" If the digest has economics_warning, refresh those sources and repeat the same digest. "
+                         "If it persists, include the warning and dates in the summary, leave profit comparisons "
+                         "provisional and keep this step open.")
+    return instructions
 
 SUITE_STEP_RULES = {
     'daily-check': [
@@ -2998,10 +3268,8 @@ SUITE_STEP_RULES = {
         "Run the Weekly Growth Review after the week's close (on VIP it reads the closed week). Its go lines and the daily "
         "check's go through one CHANGE_BATCH.py build, so this brand has one go list today."],
     'changes-read': [
-        "What last week's changes did: run its kit's MEASURE_CHANGES.py (in task.guide_folder) due --short with "
-        "--project-root this brand's folder and make the reads it names that the week's refresh didn't save; then measure "
-        "--all-due (on VIP add --record, so the VIP Machine keeps each result), then the start's digest. Say in this "
-        "brand's summary what worked, what didn't and what is too early (with the day its result is read), each with its "
+        CHANGES_READ_SEQUENCE,
+        "Say in this brand's summary what worked, what didn't and what is too early (with the day its result is read), each with its "
         "money, as the digest groups them; a change waiting for a report names that report."],
 }
 SUITE_PREFETCH_WORDS = (" In the daily suite a brand's reads put the week's slowest report first (the Search Query "
@@ -3017,6 +3285,24 @@ def week_monday(moment):
     return day - dt.timedelta(days=day.weekday())
 
 
+def _week_lookup(program, name):
+    if not program.is_file() or program.is_symlink():
+        return None
+    key = str(program.resolve())
+    if key not in _WEEK_LOOKS:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('_caiman_workspace_week_{}'.format(len(_WEEK_LOOKS)), key)
+        module = importlib.util.module_from_spec(spec)
+        quiet = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.dont_write_bytecode = quiet
+        _WEEK_LOOKS[key] = getattr(module, name, None)
+    return _WEEK_LOOKS[key]
+
+
 def brand_week(root, brand, moment):
     """Where a VIP brand's week stands (Caiman 0.3.57): its kit's WEEKLY_REFRESH.py weekly_close_due ({'status': due,
     collecting, refreshed or closed, 'week', 'due_on', 'run_id', 'words'}), loaded once a file; for a kit before it, the
@@ -3028,25 +3314,13 @@ def brand_week(root, brand, moment):
     look = None
     # Caiman 0.4.1 (FLAGS P472): anchor the week lookup to the brand's/workspace's calendar day so a Friday evening run
     # in US time (already Saturday UTC) never pulls next Monday's VIP week close into Friday's suite.
-    acct_day = account_day(root, brand, moment)[0]
-    ref_day = min(moment.date(), acct_day) if acct_day else moment.date()
+    acct_day, zone = account_day(root, brand, moment)
+    ref_day = acct_day if zone else moment.date()
     week_moment = dt.datetime(ref_day.year, ref_day.month, ref_day.day, 12, tzinfo=dt.timezone.utc)
     try:
-        if program.is_file() and not program.is_symlink():
-            key = str(program.resolve())
-            if key not in _WEEK_LOOKS:
-                import importlib.util
-                spec = importlib.util.spec_from_file_location('_caiman_workspace_week_{}'.format(len(_WEEK_LOOKS)), key)
-                module = importlib.util.module_from_spec(spec)
-                quiet = sys.dont_write_bytecode
-                sys.dont_write_bytecode = True
-                try:
-                    spec.loader.exec_module(module)
-                finally:
-                    sys.dont_write_bytecode = quiet
-                _WEEK_LOOKS[key] = getattr(module, 'weekly_close_due', None)
-            if _WEEK_LOOKS[key]:
-                look = _WEEK_LOOKS[key](folder, week_moment)
+        lookup = _week_lookup(program, 'weekly_close_due')
+        if lookup:
+            look = lookup(folder, week_moment)
     except Exception:          # an older kit, or one that can't be read: the VIP Machine's log, below
         look = None
     if isinstance(look, dict) and look.get('status'):
@@ -3087,15 +3361,12 @@ def brand_week(root, brand, moment):
 
 
 def growth_review_since(folder, monday, today):
-    """'delivered' when this brand's Weekly Growth Review was saved or delivered since monday (GROWTH_REVIEW.py's
-    outputs/growth-review/GROWTH REVIEW <day>.md, or the plan's record), 'put off' when the member put it off past
-    today (NEXT_STEP.py skip), else None."""
+    """Use Daily Check's GLS+ review. Older kits can prove delivery from the plan."""
     try:
-        for path in (folder / 'outputs' / 'growth-review').glob('GROWTH REVIEW *.md'):
-            day = path.stem[len('GROWTH REVIEW '):][:10]
-            if DAY_RE.match(day) and dt.date.fromisoformat(day) >= monday:
-                return 'delivered'
-    except (OSError, ValueError):
+        lookup = _week_lookup(guide_folder(folder) / 'DAILY_NUMBERS.py', 'growth_review_since')
+        if lookup:
+            return lookup(folder, monday, today)
+    except Exception:
         pass
     state = as_dict(read_json(folder / '.caiman' / 'plan' / 'state.json'))
     for item in as_dict(state.get('items')).values():
@@ -3108,19 +3379,28 @@ def growth_review_since(folder, monday, today):
                 return 'put off'
         elif item.get('status') in SUITE_DONE:
             when = parse_time(item.get('delivered_at'))
-            if when and when.date() >= monday:
+            if when and monday <= when.date() <= today:
                 return 'delivered'
     return None
 
 
-def changes_read_since(folder, monday):
+def changes_read_since(folder, monday, today=None):
     """Whether what last week's changes did was read since monday: MEASURE_CHANGES.py digest --save's
     outputs/RESULTS <day>.md."""
     try:
-        for path in (folder / 'outputs').glob('RESULTS *.md'):
-            day = path.stem[len('RESULTS '):][:10]
-            if DAY_RE.match(day) and dt.date.fromisoformat(day) >= monday:
-                return True
+        for path in sorted((folder / 'outputs').glob('RESULTS *.md'), reverse=True):
+            day = path.stem[len('RESULTS '):]
+            if not DAY_RE.match(day) or path.is_symlink() or not path.is_file():
+                continue
+            try:
+                date = dt.date.fromisoformat(day)
+            except ValueError:
+                continue
+            if date >= monday and (today is None or date <= today):
+                # Read only the latest digest header. An earlier page cannot
+                # clear a later warning that profit comparisons are provisional.
+                with path.open('rb') as page:
+                    return b'<!-- caiman.economics-warning.v1 -->' not in page.read(4096)
     except (OSError, ValueError):
         pass
     return False
@@ -3149,12 +3429,12 @@ def suite_steps(root, brand, moment):
                       'week_status': week.get('status')})
     if brand.get('tier') == 'vip' and brand.get('vip_machine') != 'set up':
         return steps                        # Deep Seed closes the first week and delivers the first review
-    if not growth_review_since(folder, monday, today):
+    if not week and not growth_review_since(folder, monday, today):
         steps.append({'step': 'growth-review', 'workflow': 'weekly-growth-review', 'name': 'The Weekly Growth Review',
                       'why': "This week's Weekly Growth Review is due {}.".format(when)})
-    if not changes_read_since(folder, monday):
+    if not changes_read_since(folder, monday, today):
         steps.append({'step': 'changes-read', 'workflow': None, 'name': "What last week's changes did",
-                      'why': "What last week's changes did is due {}: no results page saved this week.".format(when)})
+                      'why': "No complete results page has been saved {}.".format(when)})
     return steps
 
 
@@ -3180,10 +3460,9 @@ def suite_reports_plan(root, brand, moment, deadline, steps):
     week_read. None when the brand has no connector slug saved."""
     flows = [step['workflow'] for step in steps]
     plan = reports_plan('advertising-daily-check', brand, moment, root, deadline)
-    week = []
-    for flow in ('vip-weekly-loop', 'weekly-growth-review'):
-        if flow in flows:
-            week += prefetch_reads(flow, brand, moment, root, deadline)
+    # Both weekly steps use the same VIP plan. Preview it once, including when both steps are due.
+    weekly = next((flow for flow in ('weekly-growth-review', 'vip-weekly-loop') if flow in flows), None)
+    week = prefetch_reads(weekly, brand, moment, root, deadline) if weekly else []
     if not week:
         return plan
     if plan is None:
@@ -3206,32 +3485,53 @@ def suite_reports_plan(root, brand, moment, deadline, steps):
     return plan
 
 
-def changes_read_start(folder, guide):
+def changes_read_start(folder, guide, sequence=None):
     """How "what last week's changes did" starts in one brand: its kit's MEASURE_CHANGES.py digest of the last week."""
     program = guide / 'MEASURE_CHANGES.py'
     if not program.is_file():
         return {'start': None, 'problem': ("This brand's kit has no MEASURE_CHANGES.py, so last week's changes can't be read "
                                            'here: say so in its summary; its kit needs updating with kit-sync.')}
-    argv = [str(program), 'digest', '--project-root', str(folder), '--weeks', '1', '--save']
+    argv = [str(program), 'digest', '--project-root', str(folder), '--weeks', '1', '--save', '--max-seconds', '60']
     return {'start': {'program': python(), 'argv': argv, 'shell': command_line(argv),
-                      'how': ("After due --short and measure --all-due --record (the step's rules), run it for this brand: it saves "
-                              "outputs/RESULTS <today>.md, the week's results grouped.")}}
+                      'how': (sequence or changes_read_sequence(guide)) +
+                             " The digest saves the week's results in outputs/RESULTS <today>.md."}}
 
 
 def suite_task_steps(root, data, entry, folder, guide):
     """A suite brand's steps for its task: each with its own start (as its workflow's run would give it) and rules."""
     steps = entry.get('steps') or [{'step': 'daily-check', 'workflow': 'advertising-daily-check',
                                     'name': 'The Advertising Daily Check', 'why': None}]
+    local_close = (guide / 'FINISH_LOCAL_WEEK.py').is_file() and entry.get('tier') == 'vip'
+    closing = any(step['step'] == 'weekly-close' for step in steps)
     out = []
     for step in steps:
         item = {'step': step['step'], 'name': step.get('name'), 'why': step.get('why')}
         if step.get('workflow'):
             item.update(workflow_start(root, data, entry, step['workflow'], folder, guide))
-            item['rules'] = SUITE_STEP_RULES.get(step['step'], []) + workflow_rules(root, data, entry, step['workflow'],
-                                                                                     guide)
+            instructions = SUITE_STEP_RULES.get(step['step'], [])
+            if local_close and step['step'] == 'weekly-close':
+                instructions = [
+                    "After the daily check follow section 3 of this brand's OUTCOME WORKFLOWS.md. Use "
+                    "WEEKLY_REFRESH.py plan --project-root . --max-seconds 60 in its business folder. Register "
+                    "matching week_read IDs with requested. Reuse a closed week's review. For a new close follow "
+                    "resume_command and after_resume_command through LOCAL_WORKFLOWS_VERIFIED. Complete the "
+                    "Freehand review in operator-output before publishing this brand's decisions. "
+                    "If a report still blocks the close, record the brand failed with the outstanding reads and run ID."]
+            if step['step'] == 'growth-review' and (guide / 'GO_LINES.py').is_file():
+                review = ("Use the Weekly Growth Review saved by the verified weekly close. If still open, resume "
+                          "the same close. Never start a second review." if local_close and closing else
+                          "Follow section 3 of this brand's OUTCOME WORKFLOWS.md. Reuse this week's saved review "
+                          "if already closed.")
+                instructions = [review + " Use the Freehand-reviewed Go list for this brand's combined handoff."]
+                if local_close and closing and item.get('start'):
+                    item['start']['how'] = review + " Skip this start when the close already covers the review."
+            item['rules'] = instructions + workflow_rules(root, data, entry, step['workflow'], guide)
         else:
-            item.update(changes_read_start(folder, guide))
+            sequence = changes_read_sequence(guide)
+            item.update(changes_read_start(folder, guide, sequence))
             item['rules'] = list(SUITE_STEP_RULES.get(step['step'], []))
+            if step['step'] == 'changes-read':
+                item['rules'][0] = sequence
         out.append(item)
     return out
 
@@ -3300,13 +3600,26 @@ def task_for(root, data, entry, resumed, session=None):
         '[{"ask": "<a fact only the member has>", "default": "<what you use meanwhile>"}], "next": "<what Caiman does '
         'next for this brand>"}, leaving out a part with nothing in it. The combined note numbers every brand\'s go '
         'lines in one list, so the member can answer go 1 3; nothing changes until they do.',
-        # Caiman 0.3.57 (FLAGS F150; the release review: the combined go list was free text, so the rule quotes the
-        # batch put on a line never reached the member)
-        'Each "go" item is one of this brand\'s CHANGE_BATCH.py build go lines, word for word (its your_go line: a line '
-        'a rule or a logged change bears on carries "Check first" with the rule line quoted), with the batch ID and the '
-        'line\'s number as its ref; never a go line written another way.',
     ]
-    if not (guide_folder(brand_folder(Path(root), entry)) / 'CLIENT_RULES.py').is_file():
+    if (guide / 'CAIMAN_CYCLE.py').is_file():
+        rules.append("After lead review, save every held change in its own brand folder with CAIMAN_CYCLE.py publish "
+                     "--project-root . --date YYYY-MM-DD --hold <full IDs> --reason <why> (add --kind both for weekly). "
+                     "Resume only partial results. Stop on errors. Re-read CHANGE_BATCH.py go-options and match IDs and "
+                     "values to the final review before presenting any choices. A note alone cannot hold a card.")
+    if (guide / 'GO_LINES.py').is_file():
+        rules.append("Follow Freehand in this brand's operator-output skill before publishing recommendations. "
+                     "Reuse that review unless evidence changes. Reconcile new holds before handoff. "
+                     "Use only current go_lines from this brand's outputs/go-lines/latest.json. Use each line's ID as its ref. "
+                     "For the combined list, include all ready lines in order. Copy object, one space and step "
+                     "verbatim into change. Include the list's go_payload_sha256 on each item. "
+                     "Keep held changes, operator-only lines and decisions separate. For an existing selected batch "
+                     'quote its your_go line verbatim, including any "Check first" and quoted rule. Reference the '
+                     "batch ID and line number. Build a batch only for selected changes.")
+    else:
+        rules.append('Each "go" item is one of this brand\'s CHANGE_BATCH.py build go lines, word for word (its your_go '
+                     'line: a line a rule or a logged change bears on carries "Check first" with the rule line quoted), '
+                     'with the batch ID and the line\'s number as its ref; never a go line written another way.')
+    if not (guide / 'CLIENT_RULES.py').is_file():
         rules.append("This brand's kit is older than Caiman 0.3.57, so its CHANGE_BATCH.py build doesn't check a go list "
                      'against CLIENT_RULES.md: read CLIENT_RULES.md whole before its go list, and on each go line quote '
                      'any rule line the change may go against and any change logged in the last 30 days it sets back. '
@@ -3348,6 +3661,11 @@ def task_for(root, data, entry, resumed, session=None):
     if not entry.get('slug'):
         rules.append('This folder has no connector brand slug saved yet: confirm which listed brand it is with the member '
                      'before pulling data (in a scheduled run, record it as needs-answer).')
+    pending = pending_refresh(folder)
+    if pending:
+        action = text_value(pending.get('refresh_prerequisite')) or "Check kit-sync status and resume the same install."
+        rules.append("The kit refresh is unfinished. Hold recommendations. " + action +
+                     " On a scheduled run, report the pending refresh and leave those steps open.")
     if entry.get('kit_vs_plugin') == 'older':
         rules.append("This brand's kit is older than this plugin. Update it first (kit-sync) unless this is a scheduled run; "
                      'then carry on with the kit it has and say so in its summary.')
@@ -3708,28 +4026,52 @@ def daily_check_reads(root, brand, moment, deadline=None, more=None):
     return reads, day, source
 
 
-def refresh_sqp_reads(root, brand, deadline=None):
-    """Caiman 0.3.28: the Search Query Performance reads a VIP brand's weekly refresh would ask for now (its kit's
-    WEEKLY_REFRESH.py plan --preview, which saves nothing), so a run across brands asks Amazon for them first: the
-    connector queues them (since Oct 21, 2026) and Amazon makes about 20 to 40 an hour. [] when the brand's kit has no
-    WEEKLY_REFRESH.py, its VIP Machine needs no SQP refresh, the preview can't run, or the run's time for previews
-    (deadline, a time.monotonic() value) is used up: the brand's own task plans them then."""
+def refresh_preview(root, brand, deadline=None):
+    """The brand's own read-only weekly plan. No preview when the kit or the time for previews is unavailable."""
     if root is None:
-        return []
+        return None
     folder = brand_folder(root, brand)
     program = guide_folder(folder) / 'WEEKLY_REFRESH.py'
-    if not program.is_file():
-        return []
+    if not program.is_file() or program.is_symlink():
+        return None
     seconds = REFRESH_PREVIEW_SECONDS
     if deadline is not None:
         seconds = min(seconds, deadline - time.monotonic())
         if seconds < 5:
-            return []
+            return None
     code, out, _err, failed = run_program([python(), '-B', str(program), 'plan', '--project-root', str(folder),
                                            '--preview', '--no-measure'], folder, seconds)
     data = json_from(out)
-    if failed or code != 0 or not data or data.get('brand_slug') != brand.get('slug'):
-        return []
+    if failed or code != 0 or not isinstance(data, dict) or data.get('brand_slug') != brand.get('slug'):
+        return None
+    return data
+
+
+def weekly_prefetch(data, slug):
+    """Use only the current batch's new SQP and Sponsored Products requests. The plan owns pending IDs,
+    saved documents, allocation pairs, and which reports must wait for earlier requests to finish."""
+    reads = []
+    if not data or not data.get('preview') or not data.get('run_id') or data.get('week_closed'):
+        return reads
+    ads_tools = {item[1] for item in FRESH_READS}
+    for read in data.get('reads_now') or []:
+        if not isinstance(read, dict) or not read.get('id') or read.get('mode') != 'ask' or read.get('report_ids'):
+            continue
+        args = as_dict(read.get('arguments'))
+        if args.get('brand_slug') != slug:
+            continue
+        tool, poll = read.get('tool'), read.get('poll_with')
+        sqp = read.get('group') == 'sqp' and tool == 'bx_brand_view_sqp' and poll == 'get_sqp_batch'
+        ads = (read.get('group') in ('ads_reports', 'growth') and tool in ads_tools
+               and args.get('ad_product', 'SP') == 'SP' and poll == 'get_ads_report_status')
+        if sqp or ads:
+            reads.append({'read': read['id'], 'tool': tool, 'arguments': args, 'poll_with': poll,
+                          'what': read.get('what') or read['id'], 'refresh_run': data['run_id'], 'refresh_read': True})
+    return reads
+
+
+def legacy_sqp_reads(data):
+    """An older preview has only grouped reads."""
     reads = []
     for group in data.get('reads') or []:
         if not isinstance(group, dict) or group.get('group') != 'sqp':
@@ -3737,7 +4079,8 @@ def refresh_sqp_reads(root, brand, deadline=None):
         for read in group.get('reads') or []:
             if not isinstance(read, dict) or read.get('state') == 'done' or read.get('report_ids'):
                 continue
-            if read.get('tool') != 'bx_brand_view_sqp' or not isinstance(read.get('arguments'), dict):
+            if (read.get('tool') != 'bx_brand_view_sqp' or not isinstance(read.get('arguments'), dict)
+                    or read['arguments'].get('brand_slug') != data.get('brand_slug')):
                 continue
             reads.append({'read': read['id'], 'tool': read['tool'], 'arguments': read['arguments'],
                           'what': read.get('what') or 'Search Query Performance', 'poll_with': 'get_sqp_batch',
@@ -3820,17 +4163,14 @@ def weeks_ending(moment, days_back):
     """Four whole Sunday-Saturday weeks ending on the latest Saturday on or before the day days_back days before this
     moment: (first day, last day) as ISO dates. Caiman 0.4.1 (FLAGS P472): uses the local date when moment carries a
     non-UTC offset so Friday evening US runs never roll early into Saturday UTC."""
-    if getattr(moment, 'tzinfo', None) is not None and moment.utcoffset() not in (None, dt.timedelta(0)):
-        ref_day = moment.date()
-    else:
-        ref_day = moment.astimezone(dt.timezone.utc).date() if getattr(moment, 'tzinfo', None) is not None else moment.date()
+    ref_day = moment.date() if isinstance(moment, dt.datetime) else moment
     cutoff = ref_day - dt.timedelta(days=days_back)
     end = cutoff - dt.timedelta(days=(cutoff.weekday() - 5) % 7)
     return (end - dt.timedelta(days=27)).isoformat(), end.isoformat()
 
 
 def machine_window(moment):
-    """The VIP Machine's four weeks for a review run at this moment, as its weekly guide counts them (UTC dates): back
+    """The VIP Machine's four weeks for a review run on this account day, as its weekly guide counts them: back
     14 days for the Ads attribution window, the latest complete Saturday, and the 27 days before it."""
     return weeks_ending(moment, 14)
 
@@ -3910,12 +4250,21 @@ def prefetch_reads(workflow, brand, moment, root=None, deadline=None):
     if workflow == 'advertising-daily-check':
         return daily_check_reads(root, brand, moment, deadline)[0]
     if brand.get('tier') == 'vip' and brand.get('vip_machine') == 'set up':
-        start, end = machine_window(moment)
+        guide = guide_folder(brand_folder(root, brand)) if root is not None else None
+        has_weekly_refresh = guide is not None and (guide / 'WEEKLY_REFRESH.py').is_file()
+        preview = {}
+        if has_weekly_refresh and workflow in SQP_PREFETCH_WORKFLOWS:
+            preview = refresh_preview(root, brand, deadline) or {}
+            # A current kit with a blocked or timed-out preview must plan in its own task. Guessing the
+            # reports here can resubmit a closed week or assign an ID to a different request.
+            if 'reads_now' in preview or preview.get('status') == 'nothing_due' or (guide / 'FINISH_LOCAL_WEEK.py').is_file():
+                return weekly_prefetch(preview, slug)
         today, _zone = account_day(root, brand, moment)     # Caiman 0.3.46 (FLAGS F46): the account's day, not UTC's
+        calendar = today if _zone else moment
+        start, end = machine_window(calendar)
         first, last = (today - dt.timedelta(days=7)).isoformat(), (today - dt.timedelta(days=1)).isoformat()
         span = "the VIP Machine's four weeks, {} to {}".format(start, end)
-        sqp = refresh_sqp_reads(root, brand, deadline) if workflow in SQP_PREFETCH_WORKFLOWS else []
-        has_weekly_refresh = root is not None and (guide_folder(brand_folder(root, brand)) / 'WEEKLY_REFRESH.py').is_file()
+        sqp = legacy_sqp_reads(preview)
         machine = [ads_read('sp-search-terms-4-weeks', 'analytics_search_term_report', slug,
                          'Sponsored Products search terms, ' + span, ad_product='SP', start_date=start, end_date=end),
                 ads_read('sp-advertised-products-4-weeks', 'analytics_advertised_asin_report', slug,
@@ -3935,11 +4284,18 @@ def prefetch_reads(workflow, brand, moment, root=None, deadline=None):
                                        'Sponsored Brands by campaign, ' + span, ad_product='SB', start_date=start, end_date=end))
             machine.insert(4, ads_read('sd-campaigns-4-weeks', 'analytics_campaign_performance', slug,
                                        'Sponsored Display by campaign, ' + span, ad_product='SD', start_date=start, end_date=end))
-        if has_weekly_refresh:
+        if (has_weekly_refresh and workflow == 'advertising-weekly-review'
+                and (guide / 'FINISH_LOCAL_WEEK.py').is_file()):
+            # This is an independent Ads review. Match the SP-only placement request so an existing weekly
+            # ID or receipt covers it, without directing the operator to open a weekly refresh for this review.
+            for read in machine:
+                if read['tool'] == 'analytics_placement_performance':
+                    read['arguments'].pop('ad_product', None)
+        elif has_weekly_refresh:
             for read in machine:
                 if read['read'] in REFRESH_READ_NAMES:
                     read['refresh_read'] = True
-        fresh = fresh_reads(slug, moment, machine) if workflow in SQP_PREFETCH_WORKFLOWS else []
+        fresh = fresh_reads(slug, calendar, machine) if workflow in SQP_PREFETCH_WORKFLOWS else []
         # Caiman 0.3.41 (FLAGS P98): a read the brand's own weekly refresh already saved or asked for, with
         # the same tool and arguments, isn't asked for again (its refresh polls or reuses it)
         held = refresh_held_reads(root, brand, moment) if root is not None else {}
@@ -3988,6 +4344,35 @@ def poll_tools(reads):
     return tools.pop() if len(tools) == 1 else None
 
 
+def weekly_handoffs(root, entry):
+    """Which prefetched reads already reached this brand's weekly run since the workspace run began.
+    Leave polling, receipt verification and any retries to that run. Never alter its records here."""
+    plan = as_dict(entry.get('reports'))
+    tracked = {}
+    for read in list(plan.get('reads') or []) + list(plan.get('due_reads') or []):
+        run = text_value(read.get('refresh_run'))
+        if run and re.fullmatch(r'[a-zA-Z0-9_-]+', run):
+            tracked.setdefault(run, {})[read['read']] = read
+    delegated = {}
+    for run, planned in tracked.items():
+        path = brand_folder(root, entry) / '.caiman' / 'weekly-refresh' / (run + '.json')
+        data = as_dict(read_json(path, 16 * 1024 * 1024))
+        if data.get('run_id') != run or data.get('brand_slug') != entry.get('slug'):
+            continue
+        seen = as_dict(data.get('seen'))
+        for item in data.get('reads') or []:
+            name = as_dict(item).get('id')
+            if name not in planned or any(item.get(k) != planned[name].get(k) for k in ('tool', 'arguments')):
+                continue
+            files = item.get('files') or []
+            if files and all(as_dict(f).get('file') in seen and (not f.get('record') or f['record'] in seen)
+                             for f in files):
+                delegated[name] = 'seen'
+            elif as_dict(as_dict(data.get('requested')).get(name)).get('report_ids'):
+                delegated[name] = 'requested'
+    return delegated
+
+
 def task_reports(root, data, entry, session=None):
     """A brand's reports in this run, for its task: requested (with their report IDs, to poll), to_request (not asked
     for yet, or the request failed) and the command that records a new ID. None when the run asks for none ahead."""
@@ -3995,10 +4380,13 @@ def task_reports(root, data, entry, session=None):
     if not plan or not plan.get('reads'):
         return None
     got = as_dict(plan.get('requested'))
+    delegated = weekly_handoffs(root, entry)
     requested, to_request, saved = [], [], []
     # due_reads: Caiman 0.3.56 (FLAGS P324); own_reads: the reads a session recorded that the run didn't list (P350)
     for read in list(plan['reads']) + list(plan.get('due_reads') or []) + [
             item for item in plan.get('own_reads') or [] if isinstance(item, dict) and item.get('read')]:
+        if read['read'] in delegated:
+            continue
         read = dict(read, poll_with=read.get('poll_with') or 'get_ads_report_status')
         record = as_dict(got.get(read.get('read')))
         if record.get('status') == 'requested' and record.get('report_ids'):
@@ -4019,6 +4407,8 @@ def task_reports(root, data, entry, session=None):
            'record': record}
     if saved:
         out['saved_on_disk'] = saved
+    if delegated:
+        out['weekly_refresh'] = delegated
     return out
 
 
@@ -4028,6 +4418,7 @@ def reports_rule(entry, reports, workflow=None):
     parts = []
     reads = list(reports['requested']) + list(reports['to_request'])
     sqp = any(read.get('tool') == 'bx_brand_view_sqp' for read in reads)
+    weekly = reports.get('weekly_refresh') or sqp or any(read.get('refresh_read') for read in reads)
     ads = any((read.get('poll_with') or 'get_ads_report_status') == 'get_ads_report_status' for read in reads)
     if reports['requested']:
         pollers = {read.get('poll_with') or 'get_ads_report_status' for read in reads}
@@ -4037,30 +4428,30 @@ def reports_rule(entry, reports, workflow=None):
         if 'get_business_report_periods' in pollers:
             poller_notes.append('get_business_report_periods for multi-day Business Report batches, with its batch_id')
         if 'get_report_status' in pollers:
-            poller_notes.append('get_report_status for SP-API reports, with each report_id')
+            poller_notes.append('get_report_status for SP-API reports with each report_id, download_link true and brief true on every poll')
         if 'get_ads_report_status' in pollers:
-            poller_notes.append('get_ads_report_status for Ads reports, with each report_id')
+            poller_notes.append('get_ads_report_status for Ads reports with each report_id, download_link true and brief true on every poll')
         poller_desc = '; '.join(poller_notes) if len(poller_notes) > 1 else (
             poller_notes[0] if poller_notes else 'get_ads_report_status'
         )
-        parts.append("This brand's reports in task.reports.requested were requested at the start of the run: poll each "
+        scope = "let WEEKLY_REFRESH.py handle weekly reads. For the others, " if weekly else ""
+        parts.append("For this brand's reports in task.reports.requested, " + scope + "poll each "
                      'with the tool its read names in poll_with ({}; brand_slug {} and its recorded ID) and use them where '
                      "this workflow reads them; don't request them again. One that failed (FAILED or FATAL, with its "
                      'reason) or expired (source_document_expired when read): request it again here with the same tool '
                      'and arguments, and record the new ID with task.reports.record. If this workflow needs other dates '
                      'than a report\'s arguments, request that one again here with the dates it needs and record its new '
                      'ID the same way.'.format(poller_desc, slug))
-    if sqp or any(read.get('refresh_read') for read in reads):
-        # Caiman 0.3.28: the SQP weeks the brand's weekly refresh needs were asked for first, and its four-week Ads
-        # reports have the same names and arguments as the VIP Machine's reads here.
-        parts.append("Its VIP weekly refresh (WEEKLY_REFRESH.py) plans reads of the same names and arguments (the "
-                     'Search Query Performance weeks, and the VIP Machine\'s Ads reports when they are due): record each of '
-                     'those IDs there with its requested command (--read <read> --report-id <id>; for Search Query '
-                     'Performance, the sqp_batch_id) instead of asking '
-                     'again, then save each report where the refresh\'s next (or plan) says.')
+    if weekly:
+        parts.append("For weekly reads run WEEKLY_REFRESH.py plan --project-root <brand folder> --max-seconds 60 "
+                     "in this brand first. Resume task.reports.weekly_refresh "
+                     "there for polling, verification and retries. Reuse an ID only for the same run, read, tool and "
+                     "arguments, including brand_slug. Record it once with the plan's requested command (--read <read> "
+                     "--report-id <id>, using the sqp_batch_id for Search Query Performance). Follow next for saves. "
+                     "Only ask for a new weekly report when reads_now says ask and no matching ID is pending.")
     if reports['to_request']:
-        parts.append('The reads in task.reports.to_request were not requested yet, or their request failed: request them '
-                     'here with this brand\'s slug and the arguments given, and record their IDs with task.reports.record.')
+        parts.append('For task.reports.to_request check which reads are still due, then use this brand\'s slug and the '
+                     'arguments given. Record their IDs with task.reports.record.')
     # Caiman 0.3.56 (FLAGS P350): any other report this brand's work asks for is recorded the same way, under its own name
     parts.append('Any other report this brand\'s work asks Amazon for (a read its own plan names, a diagnosis read, a '
                  'page read) is recorded with task.reports.record too, under the read\'s own name (add --tool and '
@@ -4107,9 +4498,13 @@ def prefetch_block(root, data, session):
                                         '(confirm which listed brand it is first).')})
             continue
         recorded = as_dict(plan.get('requested'))
+        delegated = weekly_handoffs(root, entry)
         todo = [read for read in plan.get('reads') or []
-                if read.get('read') not in recorded and not _read_saved_on_disk(root, entry, read)]
-        open_now = sum(1 for record in recorded.values() if as_dict(record).get('status') == 'requested')
+                if read.get('read') not in recorded and read.get('read') not in delegated
+                and not _read_saved_on_disk(root, entry, read)]
+        open_now = sum(1 for name, record in recorded.items()
+                       if name not in delegated and as_dict(record).get('status') == 'requested')
+        open_now += sum(state == 'requested' for state in delegated.values())
         now = todo[:max(0, PREFETCH_OPEN_LIMIT - open_now)]
         if not now:
             continue
@@ -4124,7 +4519,8 @@ def prefetch_block(root, data, session):
         # Caiman 0.3.56 (FLAGS P324): its own Daily Check's other Ads reads (STOP_LINES.py due's keywords and targets),
         # asked for in rounds of four once the reads above finish, recorded with the same command
         rounds = [read['read'] for read in plan.get('due_reads') or []
-                  if read.get('read') not in recorded and not _read_saved_on_disk(root, entry, read)]
+                  if read.get('read') not in recorded and read.get('read') not in delegated
+                  and not _read_saved_on_disk(root, entry, read)]
         if rounds:
             item['next_rounds'] = [rounds[n:n + PREFETCH_OPEN_LIMIT] for n in range(0, len(rounds), PREFETCH_OPEN_LIMIT)]
             first = [part for read in item['next_rounds'][0] for part in ('--add', read + '=<report id>')]
@@ -4594,6 +4990,7 @@ def summary_source(root, data, entry, given, earlier=None):
 # A part may be left out; a go or need item may be a plain string. run finish puts them together at the end of the
 # combined note, the go lines numbered across the brands so "go 1 3" works.
 HANDOFF_SUFFIX = '.handoff.json'
+HANDOFF_REVIEW = 'Refresh the numbered Go list in each brand’s own folder before replying.'
 
 
 def handoff_beside(summary):
@@ -4619,7 +5016,7 @@ def clean_handoff(value):
         if raw in (None, '', []):
             continue
         items = []
-        for item in raw if isinstance(raw, list) else [raw]:
+        for index, item in enumerate(raw if isinstance(raw, list) else [raw], 1):
             if isinstance(item, str):
                 item = {main: item}
             text = text_value(item.get(main)) if isinstance(item, dict) else None
@@ -4630,6 +5027,14 @@ def clean_handoff(value):
             extra = text_value(item.get(other)) or (text_value(item.get(also)) if also else None)
             if extra:
                 clean[other] = one_line(extra, 300)
+            if key == 'go':
+                if 'number' in item and (type(item['number']) is not int or item['number'] != index):
+                    problems.append("a Go item's number does not match its position")
+                for field in ('go_payload_sha256', 'object', 'object_type', 'object_id', 'step', 'from', 'to',
+                              'source', 'pair_id', 'status', 'name', 'brand', 'folder', 'precheck_status',
+                              'review_status', 'hold_reason', 'for_operator'):
+                    if field in item:
+                        clean[field] = item[field]
             items.append(clean)
         if items:
             out[key] = items
@@ -4666,8 +5071,12 @@ def handoff_path(root, data, entry, earlier=None):
     candidates that is there, else this run's own file for it (Caiman 0.3.34: task.handoff_file is read as well as the
     file beside a summary given from elsewhere)."""
     kept = text_value(entry.get('handoff_file'))
-    if kept and root.joinpath(*kept.split('/')).is_file():
-        return root.joinpath(*kept.split('/'))
+    if kept:
+        path = root.joinpath(*kept.split('/'))
+        if (path.is_file() and path.resolve() == path and inside_folder(path, root)
+                and (path in handoff_candidates(root, data, entry)
+                     or (path.parent.parent == root / RUNS and path.name == entry['id'] + HANDOFF_SUFFIX))):
+            return path
     candidates = handoff_candidates(root, data, entry, earlier)
     return next((path for path in candidates if path.is_file()), candidates[0])
 
@@ -4760,6 +5169,8 @@ def cmd_run_done(args):
     candidates = handoff_candidates(root, data, entry, earlier)
     found = next((path for path in candidates if path.is_file()), None)
     handoff, problems, handoff_text = read_handoff(found)
+    if problems:
+        handoff['go_problem'] = HANDOFF_REVIEW
     if found:
         entry['handoff_file'] = rel(root, found)
     else:
@@ -4835,7 +5246,7 @@ def cmd_run_status(args):
               'run_file': rel(root, path), 'status': data.get('status'), 'progress': progress(data),
               'table_markdown': progress_table(data), 'runs': runs, 'member_message': message}
     if isinstance(data.get('handoff'), dict):
-        answer['handoff'] = data['handoff']   # Caiman 0.3.34: a finished run's numbered go lines, for "go 1 3" later
+        answer['handoff'] = checked_run_handoff(root, data, data['handoff'])
     return answer
 
 
@@ -4956,6 +5367,64 @@ def handoff_next_words(root, data, own_next, session=None):
             'command': command_line([me, 'plan', '--workspace', str(root)]), 'brands': [], 'starts': 'plan'}
 
 
+def _review_engine(folder):
+    """Use the kit's own read-only check, including its Go, review and store rules."""
+    import importlib.util
+    guide = guide_folder(folder)
+    for relative in ZONE_ENGINES:
+        path = guide.joinpath(*relative.split('/')) / 'dashboard_five.py'
+        if not path.is_file() or path.is_symlink() or not inside_folder(path.resolve(), folder):
+            continue
+        spec = importlib.util.spec_from_file_location('_caiman_workspace_handoff', str(path))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if callable(getattr(module, 'checked_handoff_go', None)):
+            return module
+    return None
+
+
+def checked_run_handoff(root, data, handoff, finishing=False):
+    """Validate a complete numbered review on every surface that invites a reply. Never rewrite the archive."""
+    result = dict(handoff, go=[], reply=None)
+    if not handoff.get('go') or handoff.get('go_problem'):
+        return result
+    result['go_problem'] = HANDOFF_REVIEW
+    try:
+        if not data.get('started_at'):
+            return result
+        brands, check = [], None
+        saved = (saved_workspace(root) or {}).get('brands')
+        for entry in data['brands']:
+            folder = brand_folder(root, entry)
+            if (folder.resolve() != folder or not inside_folder(folder, root) or not folder.is_dir()
+                    or scope_alert_now(root, entry)):
+                return result
+            brand = identity(root, folder)
+            if any(entry.get(k) and entry[k] != brand.get(k) for k in (
+                    'folder', 'name', 'slug', 'ads_profile_id', 'seller_id', 'marketplace', 'currency')):
+                return result
+            brands.append(dict(root=folder, relative=brand['folder'], name=brand['name'], workspace_brands=saved))
+            check = check or _review_engine(folder)
+        if not check:
+            return result
+        run = dict(data, status='finished') if finishing else data
+        go, problem = check.checked_handoff_go(dict(handoff, _handoff_run=run), brands, moment=now())
+        if not go or problem:
+            result['go_problem'] = problem or HANDOFF_REVIEW
+            return result
+    except Exception:   # A missing or damaged kit cannot authorize a reply.
+        return result
+    result.pop('go_problem')
+    result.update(go=go, reply=reply_line(len(go)), started_at=data['started_at'])
+    linked = {}
+    for line in go:
+        if line.get('pair_id'):
+            linked.setdefault((line['folder'], line['pair_id']), []).append(str(line['number']))
+    for numbers in linked.values():
+        result['reply'] += ' Keep lines {} together.'.format(', '.join(numbers))
+    return result
+
+
 def combined_handoff(root, data, session=None):
     """The run's one handoff (Caiman 0.3.34), from each brand's own (its handoff file, else the copy run done kept) and
     its result: done (a line for each brand, with anything to check), go (the account changes waiting for the member's
@@ -4963,18 +5432,29 @@ def combined_handoff(root, data, session=None):
     scope still to save), next (what Caiman does next, and the command that starts it) and reply (how to answer)."""
     label = data.get('workflow_name') or data['workflow']
     its = 'your request' if is_request(data) else 'its ' + label
-    done, go, need, own_next = [], [], [], []
+    done, go, need, own_next, unusable = [], [], [], [], False
     for entry in data['brands']:
         own = {}
         if entry['status'] != 'not-run':      # a brand still to do has no result yet: its work is picked up later
-            own = read_handoff(handoff_path(root, data, entry))[0] or as_dict(entry.get('handoff'))
+            path = handoff_path(root, data, entry)
+            if entry.get('handoff_file') and entry['handoff_file'] != rel(root, path):
+                unusable = True
+            if path.resolve() != path or not inside_folder(path, root):
+                unusable = True
+                issues = []
+            else:
+                own, issues, _ = read_handoff(path)
+            if not path.is_file():
+                saved = as_dict(entry.get('handoff'))
+                own, issues = clean_handoff(saved)
+                unusable |= bool(saved.get('go_problem'))
+            unusable |= bool(issues)
         done.append({'brand': entry['id'], 'name': entry['name'], 'status': entry['status'],
                      'line': done_line(entry, own, label), 'checks': list(entry.get('warnings') or [])})
         for item in own.get('go') or []:
-            line = {'number': len(go) + 1, 'brand': entry['id'], 'name': entry['name'], 'folder': entry['folder'],
-                    'change': sentence(item['change'])}
-            if item.get('ref'):
-                line['ref'] = item['ref']
+            line = dict(item, number=len(go) + 1, brand=entry['id'], name=entry['name'], folder=entry['folder'],
+                        change=sentence(item['change']))
+            unusable |= any(field in item and item[field] != line[field] for field in ('brand', 'name', 'folder'))
             go.append(line)
         asks = list(own.get('need') or [])
         if entry['status'] == 'needs-answer' and not asks:
@@ -4988,8 +5468,10 @@ def combined_handoff(root, data, session=None):
                               'ask': sentence(item['ask'])}, **({'default': item['default']} if item.get('default') else {})))
         if own.get('next'):
             own_next.append((entry, own['next']))
-    return {'done': done, 'go': go, 'need': need, 'next': handoff_next(root, data, own_next, session),
-            'reply': reply_line(len(go)) if go else None}
+    handoff = {'done': done, 'go': go, 'need': need, 'next': handoff_next(root, data, own_next, session)}
+    if unusable:
+        handoff['go_problem'] = HANDOFF_REVIEW
+    return checked_run_handoff(root, data, handoff, finishing=True)
 
 
 def handoff_lines(handoff):
@@ -5005,6 +5487,8 @@ def handoff_lines(handoff):
         lines += ['**Your go**', '']
         lines += ['{}. **{}**: {}'.format(item['number'], item['name'], item['change']) for item in handoff['go']]
         lines += ['', handoff['reply'], '']
+    elif handoff.get('go_problem'):
+        lines += [handoff['go_problem'], '']
     if handoff['need']:
         lines += ['**I need from you**', '']
         lines += ['- **{}**: {}{}'.format(item['name'], item['ask'], ' Meanwhile: {}'.format(sentence(item['default']))
@@ -5132,6 +5616,8 @@ def cmd_run_finish(args):
     if handoff['go']:
         message += ' {} for your go ({}).'.format(plural(len(handoff['go']), 'change waits', 'changes wait'),
                                                  names(unique(item['name'] for item in handoff['go'])))
+    elif handoff.get('go_problem'):
+        message += ' ' + handoff['go_problem']
     if handoff['need']:
         message += ' I need {} from you ({}).'.format(plural(len(handoff['need']), 'answer'),
                                                      names(unique(item['name'] for item in handoff['need'])))
@@ -5165,6 +5651,10 @@ def cmd_run_finish(args):
                   "(handoff.next: its command, or that brand's step in its own folder).{}").format(
                   rel(root, note_path), ' This was a scheduled run: it changed nothing, and its go lines wait for the '
                                         "member's reply in a conversation." if data.get('scheduled') else '')}
+    if not handoff['go']:
+        answer['how_to_continue'] = ('Share the results and questions from the combined note ({}). '
+                                     'There is no combined Go list to approve. '
+                                     'Use each brand’s own review for account changes.').format(rel(root, note_path))
     puller = report_puller_of(root)
     if puller and not data.get('scheduled'):
         # Caiman 0.3.57 (FLAGS F148): with the report puller on, Next holds only what waits on a date, a person or a go
@@ -5323,7 +5813,7 @@ def write_flight(root, why, session=None, plugin=None):
             if finished is None or (moment - finished).days > FLIGHT_RECENT_DAYS:
                 continue
             seen_workflows.add(data['workflow'])
-            handoff = data.get('handoff') if isinstance(data.get('handoff'), dict) else {}
+            handoff = checked_run_handoff(root, data, as_dict(data.get('handoff')))
             label = data.get('workflow_name') or data['workflow']
             where = ' ({}, {}; the note: {})'.format(label, plain_date(finished), data.get('note_file') or 'not saved')
             for item in handoff.get('go') or []:
@@ -5443,24 +5933,75 @@ def business_view_numbers(folder):
             'saved_at': view.get('saved_at'), 'plan_made_at': last.get('created_at')}
 
 
-def vip_dashboard_numbers(folder, machine_rel):
+def closed_scorecard(machine, receipt):
+    """Read just the immutable scorecard behind the closed dashboard. Its evidence can make dashboard.json > 64 MiB."""
+    ref = as_dict(receipt.get('scorecard'))
+    digest = text_value(ref.get('scorecard_sha256'))
+    if not digest or not re.fullmatch('[0-9a-f]{64}', digest):
+        return None
+    name = 'scorecard/snapshots/{}.json'.format(digest)
+    if ref.get('path') != name:
+        return None
+    path = machine / name
+    try:
+        if (path.is_symlink() or path.parent.is_symlink() or path.parent.parent.is_symlink()
+                or not path.is_file() or path.stat().st_size != ref.get('bytes') or ref['bytes'] > 32 * 1024 * 1024):
+            return None
+        signed = {k: v for k, v in receipt.items() if k != 'receipt_sha256'}
+        raw = json.dumps(signed, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
+        if hashlib.sha256(raw).hexdigest() != receipt.get('receipt_sha256'):
+            return None
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != ref.get('sha256'):
+            return None
+        card = as_dict(json.loads(raw))
+        period = as_dict(card.get('period'))
+        first, last = (dt.date.fromisoformat(period[key]) for key in ('start', 'end'))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    identity = as_dict(read_json(machine / 'state' / 'workspace.json')).get('identity_hash')
+    if (not identity or receipt.get('identity_hash') != identity or card.get('identity_hash') != identity
+            or card.get('scorecard_sha256') != digest or card.get('generated_at') != ref.get('generated_at')
+            or last - first != dt.timedelta(days=27) or last.weekday() != 5
+            or not as_dict(card.get('totals'))):
+        return None
+    return card
+
+
+def weekly_numbers(data, page):
+    totals = as_dict(data.get('totals'))
+    numbers = {label: totals[key] for key, label in MONEY_KEYS
+               if isinstance(totals.get(key), (int, float)) and not isinstance(totals[key], bool)}
+    period = as_dict(data.get('period'))
+    return {'generated_at': data.get('generated_at'), 'period_start': period.get('start'),
+            'period_end': period.get('end'), 'numbers': numbers,
+            'acos': share(totals.get('ad_spend_usd'), totals.get('ad_sales_usd')),
+            'tacos': share(totals.get('ad_spend_usd'), totals.get('ordered_product_sales_usd')),
+            'proposals': data.get('recommendation_count'), 'page': page,
+            'scope_sha256': as_dict(data.get('brand_scope')).get('scope_sha256')}
+
+
+def vip_dashboard_numbers(folder, machine_rel, receipt=None):
     if not machine_rel:
         return None
     machine = folder.joinpath(*machine_rel.split('/'))
+    receipt = last_vip_receipt(folder, machine_rel) if receipt is None else receipt
+    if receipt.get('receipt_sha256') or as_dict(receipt.get('scorecard')).get('scorecard_sha256'):
+        card = closed_scorecard(machine, receipt)
+        if not card:
+            return None  # An unverified close must not be replaced with an unrelated latest render.
+        dashboard = as_dict(receipt.get('dashboard'))
+        page = folder_file(machine, as_dict(dashboard.get('html')).get('path'))
+        numbers = weekly_numbers(card, rel(folder, page) if page else None)
+        numbers.update(closed_at=receipt.get('closed_at'), run_id=receipt.get('run_id'),
+                       generated_at=dashboard.get('generated_at') or card.get('generated_at'))
+        return numbers
+    # Older machines have only the saved weekly page. Don't describe it as a verified close.
     for name in ('caiman-weekly-dashboard', 'voltage-weekly-dashboard'):
         data_path = machine / 'outputs' / name / 'latest' / 'dashboard.json'
         data = read_json(data_path, 64 * 1024 * 1024)
         if isinstance(data, dict):
-            totals = as_dict(data.get('totals'))
-            numbers = {label: totals[key] for key, label in MONEY_KEYS if isinstance(totals.get(key), (int, float))}
-            period = as_dict(data.get('period'))
-            return {'generated_at': data.get('generated_at'), 'period_start': period.get('start'),
-                    'period_end': period.get('end'), 'numbers': numbers,
-                    'acos': share(totals.get('ad_spend_usd'), totals.get('ad_sales_usd')),
-                    'tacos': share(totals.get('ad_spend_usd'), totals.get('ordered_product_sales_usd')),
-                    'proposals': data.get('recommendation_count'),
-                    'page': rel(folder, data_path.with_name('dashboard.html')),
-                    'scope_sha256': as_dict(data.get('brand_scope')).get('scope_sha256')}
+            return weekly_numbers(data, rel(folder, data_path.with_name('dashboard.html')))
     return None
 
 
@@ -5486,6 +6027,13 @@ def latest_run_notes(root, brand_id, limit=2, folder=None):
         if len(notes) >= limit:
             break
     return notes
+
+
+def weekly_label(board):
+    label = 'Last closed VIP scorecard' if board.get('closed_at') else 'VIP weekly dashboard'
+    period = ('{} to {}'.format(board['period_start'], board['period_end'])
+              if board.get('period_start') and board.get('period_end') else 'period unavailable')
+    return '{} ({}){}'.format(label, period, covers_label(board))
 
 
 def summary_markdown(cards, alerts, moment):
@@ -5520,11 +6068,13 @@ def summary_markdown(cards, alerts, moment):
             figures = ['{} {}'.format(label.lower(), money(value, 'USD')) for label, value in board['numbers'].items()]
             if board.get('acos'):
                 figures.append('ACoS ' + board['acos'])
-            lines.append('- **VIP weekly dashboard{}{}:** {}{}.'.format(
-                ' ({} to {})'.format(board['period_start'], board['period_end']) if board.get('period_start') else '',
-                covers_label(board), ', '.join(figures) or 'no totals', ', {} proposals'.format(board['proposals'])
+            lines.append('- **{}:** {}{}.'.format(
+                weekly_label(board), ', '.join(figures) or 'no totals', ', {} proposals'.format(board['proposals'])
                 if isinstance(board.get('proposals'), int) else ''))
             lines += ['  - ' + line for line in scope_lines(card, board)]
+        daily = card.get('daily_check')
+        if daily and daily['line'] not in card['alerts']:
+            lines.append('- ' + daily['line'])
         due = card.get('results') or {}
         if 'not_checked' in due:
             lines.append("- **Results due:** not checked ({}).".format(due['not_checked']))
@@ -5536,7 +6086,8 @@ def summary_markdown(cards, alerts, moment):
         if card.get('waiting_on_member'):
             lines.append('- **Waiting on you:** ' + '; '.join(card['waiting_on_member']))
         if card.get('alerts'):
-            lines.append('- **Alerts:** ' + '; '.join(card['alerts']))
+            lines.append('- **Alerts**')
+            lines += ['  - ' + alert for alert in card['alerts']]
         for note in card.get('recent_runs') or []:
             lines.append('- **{} ({}):** {}{}'.format(note['workflow'], note['run'][:10], note['result'],
                                                       ': ' + one_line(note['note'], 160) if note.get('note') else ''))
@@ -5597,11 +6148,14 @@ def summary_html(cards, alerts, moment):
             parts.append('<div class="label">Business view</div><p>None saved yet.</p>')
         board = card.get('vip_dashboard')
         if board:
-            parts.append('<div class="label">VIP weekly dashboard{}</div><div class="fig">{}{}</div>'.format(
-                esc(covers_label(board)),
+            parts.append('<div class="label">{}</div><div class="fig">{}{}</div>'.format(
+                esc(weekly_label(board)),
                 ''.join(figure(money(value, 'USD'), label) for label, value in board['numbers'].items()),
                 figure(board.get('acos'), 'ACoS')))
             parts += ['<p class="alert">{}</p>'.format(esc(line)) for line in scope_lines(card, board)]
+        daily = card.get('daily_check')
+        if daily and daily['line'] not in card['alerts']:
+            parts.append('<p>{}</p>'.format(esc(daily['line'])))
         due = card.get('results') or {}
         due_text = ('not checked' if 'not_checked' in due else '{}{}'.format(
             due.get('due') or 0, ', {} overdue'.format(due['overdue']) if due.get('overdue') else ''))
@@ -5858,17 +6412,30 @@ def cmd_summary(args):
     by_id = {brand['id']: brand for brand in brands}
     for brand in brands:
         folder = brand_folder(root, brand)
-        row = brand_status(root, brand, plugin, quick=args.quick)
+        receipt = last_vip_receipt(folder, brand.get('vip_machine_folder'))
+        row = brand_status(root, brand, plugin, quick=args.quick, receipt=receipt)
         row['alerts'] += [short_alert(alert, brand['id'], by_id) for alert in alerts + scope_alerts if brand['id'] in
                           alert.get('brands', []) and alert['code'] not in ('kit-older', 'kit-newer')]
         view = business_view_numbers(folder)
-        board = vip_dashboard_numbers(folder, brand.get('vip_machine_folder'))
+        board = vip_dashboard_numbers(folder, brand.get('vip_machine_folder'), receipt)
+        daily, weekly = row.get('daily_check'), row.get('weekly_close')
+        if receipt and not board:
+            row['alerts'].append('Could not verify the last closed weekly scorecard. Its figures are unavailable.')
+        elif daily and board and board.get('closed_at') and brand['vip_machine'] == 'set up':
+            today = dt.date.fromisoformat(daily['account_day'])
+            start, end = machine_window(today)
+            due_on = dt.date.fromisoformat(end) + dt.timedelta(days=16)
+            if (due_on <= today and board['period_end'] < end
+                    and as_dict((weekly or {}).get('week')).get('end') != end):
+                row['alerts'].append('The VIP review for {} to {} is due {}. The last closed scorecard covers an '
+                                     'earlier period.'.format(start, end, due_on.isoformat()))
         # Caiman 0.3.17: say what each figure covers when a brand scope is saved or the account is shared.
         scope, scope_notes = scope_figures(root, brand, everyone, folder, view, board)
         cards.append({'id': brand['id'], 'name': brand['name'], 'folder': brand['folder'], 'tier': brand['tier'],
                       'tier_name': brand['tier_name'], 'kit_version': brand.get('kit_version'),
                       'business_view': view, 'vip_dashboard': board, 'brand_scope': scope,
-                      'results': row['results'], 'what_works': what_works(folder),
+                      'daily_check': daily, 'weekly_close': weekly,
+                      'results': row['results'], 'what_works': [] if refresh_pending(folder) else what_works(folder),
                       'waiting_on_member': row.get('waiting_on_member') or [], 'alerts': row['alerts'] + scope_notes,
                       'recent_runs': latest_run_notes(root, brand['id'], folder=brand['folder'])})
     workspace_alerts = [alert for alert in alerts if alert['code'] not in ('kit-older', 'kit-newer')]
@@ -5902,6 +6469,14 @@ def kit_status_with(program, folder, seconds=SHORT_SECONDS):
     data = json_from(out)
     if failed or not data or data.get('status') in (None, 'error'):
         return None, failed or one_line((data or {}).get('message') or err or out, 200)
+    if data['status'] in ('current', 'newer', 'refresh_pending'):
+        pending = pending_refresh(folder)
+        installed = as_dict(data.get('installed'))
+        if data['status'] == 'refresh_pending' or data.get('refresh_pending') or installed.get('refresh_pending') or pending:
+            prerequisite = (text_value(data.get('prerequisite')) or text_value(installed.get('prerequisite'))
+                            or text_value(pending.get('refresh_prerequisite')))
+            data.update(status='refresh_pending', prerequisite=prerequisite,
+                        message=prerequisite or 'Finish the pending refresh by repeating the same install.')
     return data, None
 
 
@@ -5941,17 +6516,33 @@ def behind_live(brand, lives):
 
 def update_rows(root, brands, plugin, program, lives=None):
     rows = []
-    for brand in brands:
+    lives = lives or {}
+    statuses = {}
+    if program and len(brands) > 1 and not isinstance(getattr(run_program, 'side_effect', None), (list, tuple)):
+        workers = min(PLAN_WORKERS, len(brands))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {pool.submit(kit_status_with, program, brand_folder(root, brand)): idx
+                    for idx, brand in enumerate(brands)}
+            for fut in concurrent.futures.as_completed(futs):
+                statuses[futs[fut]] = fut.result()
+    for idx, brand in enumerate(brands):
         folder = brand_folder(root, brand)
-        data, why = kit_status_with(program, folder) if program else (None, 'kit-sync is not next to the caiman skill')
+        if program:
+            data, why = statuses[idx] if idx in statuses else kit_status_with(program, folder)
+        else:
+            data, why = (None, 'kit-sync is not next to the caiman skill')
         verdict = (data or {}).get('status') or brand.get('kit_vs_plugin')
-        newer = behind_live(brand, lives or {})
+        pending = pending_refresh(folder) if not data else {}
+        if verdict in ('current', 'newer') and pending:
+            verdict = 'refresh_pending'
+        newer = behind_live(brand, lives)
         if newer and verdict in ('current', 'newer'):
             verdict = 'update_due'
         rows.append({'id': brand['id'], 'name': brand['name'], 'folder': brand['folder'], 'tier': brand['tier'],
                      'tier_name': brand['tier_name'], 'kit_version': brand.get('kit_version'),
                      'kit_core_version': brand.get('kit_core_version'), 'plugin_version': plugin, 'kit_status': verdict,
                      'needs_update': verdict not in NO_INSTALL and verdict != 'unknown', 'live_kit': newer,
+                     'prerequisite': text_value((data or {}).get('prerequisite') or pending.get('refresh_prerequisite')),
                      'kit_sync_message': one_line((data or {}).get('message'), 400) if data else None,
                      'checked_by': 'kit-sync status' if data else 'versions only: ' + (why or '')})
     return rows
@@ -5975,13 +6566,13 @@ def cmd_update_plan(args):
         lines.append('| {} | {} | {} | {} | {} |'.format(row['name'].replace('|', '/'), row['tier_name'],
                                                           'v' + row['kit_version'] if row['kit_version'] else '?',
                                                           plugin or '?', row['kit_status']))
-    steps = []
+    steps = ['{} — {}'.format(row['name'], row['prerequisite']) for row in need if row.get('prerequisite')]
     if need:
         for tier in tiers:
             steps.append("Call the Caiman connector's get_kit_download for {} once, save its result, and download the zip "
                          'straight away with kit-sync: kit_sync.py download --descriptor "<saved result>" --out "{}".'.format(
                              tier, root / RUNS / 'kits'))
-        steps.append('Then: {} update --workspace {} {}'.format(me(), quoted(root), ' '.join(
+        steps.append('Then: {} update --workspace {} --max-seconds 60 {}'.format(me(), quoted(root), ' '.join(
             '--zip "<{} kit zip>"'.format(tier) for tier in tiers)))
     message = ('Every brand\'s kit is current.' if not need else '{} need{} a kit update: {}.'.format(
         plural(len(need), 'brand'), 's' if len(need) == 1 else '', names([row['name'] for row in need])))
@@ -6029,7 +6620,39 @@ def zip_is_newer(brand, zips):
         return False
 
 
+def can_resume_refresh(brand, state, chosen):
+    """Older kit-sync copies can accept downgrades within the same core release."""
+    if not chosen:
+        return False
+    installed = as_dict(state.get('installed'))
+    core = parse_version(installed.get('core_version') or brand.get('kit_core_version'))
+    have = str(installed.get('version') or brand.get('kit_version') or '').lstrip('v')
+    want = str(chosen.get('version') or '').lstrip('v')
+    return ((not core or (parse_version(chosen.get('core_version')) or ()) >= core)
+            and (not have.isdecimal() or (want.isdecimal() and int(want) >= int(have))))
+
+
+def _resume_update(args, root, zips, pending, budget):
+    """Only retry unfinished brands, including under --all."""
+    argv = [str(Path(__file__).resolve()), 'update', '--workspace', str(root),
+            '--brands', ','.join(pending), '--max-seconds', str(budget), '--timeout', str(args.timeout)]
+    for kit in zips.values():
+        argv.extend(['--zip', str(kit['path'])])
+    if args.kit_sync:
+        argv.extend(['--kit-sync', str(given_kit_sync(args.kit_sync))])
+    if args.plugin_version:
+        argv.extend(['--plugin-version', args.plugin_version])
+    for key in ('all', 'dry_run'):
+        if getattr(args, key):
+            argv.append('--' + key.replace('_', '-'))
+    return command_line(argv)
+
+
 def cmd_update(args):
+    budget = getattr(args, 'max_seconds', 60)
+    if budget <= 0 or args.timeout <= 0:
+        raise WorkspaceError('Give positive seconds for --max-seconds and --timeout.')
+    deadline = time.monotonic() + budget - min(3., budget * .05)
     root = workspace_root(args.workspace)
     plugin = plugin_version(args.plugin_version)
     zips = {}
@@ -6056,18 +6679,33 @@ def cmd_update(args):
     else:
         brands, _excluded_up = split_left_out(root, brands)
     duplicates = {item for alert in alerts if alert['code'] == 'same-brand-two-folders' for item in alert['brands']}
+    # Older installers mention --max-seconds in commands for other scripts,
+    # but do not accept it on install itself.
+    timed = bool(re.search(r'''add_argument\(\s*['"]--max-seconds['"]''', read_text(program) or ''))
     results = []
     for brand in brands:
         folder = brand_folder(root, brand)
         result = {'brand': brand['id'], 'name': brand['name'], 'folder': brand['folder'], 'tier': brand['tier'],
                   'kit_before': brand.get('kit_version'), 'status': None, 'note': None, 'kit_sync_message': None}
-        state, why = kit_status_with(program, folder)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            result.update(status='partial', note='The update paused before checking this brand.')
+            results.append(result)
+            continue
+        state, why = kit_status_with(program, folder, min(SHORT_SECONDS, left))
         verdict = (state or {}).get('status')
         if brand['id'] in duplicates:
             result.update(status='skipped', note='Set up in more than one folder here; ask the member which folder is the '
                                                  'current one before updating it.')
+        elif state is None and time.monotonic() >= deadline:
+            result.update(status='partial', note='The update paused while checking this brand.')
         elif state is None:
             result.update(status='failed', note="kit-sync couldn't check this folder: {}".format(why))
+        elif verdict == 'refresh_pending' and not can_resume_refresh(brand, state, zips.get(brand['tier'])):
+            need = 'Use the same kit ZIP or a newer release to finish the pending refresh.'
+            if state.get('prerequisite'):
+                need = state['prerequisite'] + ' ' + need
+            result.update(status='partial', prerequisite=need, note=need, needs_zip=True)
         elif verdict in ('current', 'newer') and not args.all and not zip_is_newer(brand, zips):
             result.update(status='skipped', note='Already current.' if verdict == 'current' else
                           'Its kit is newer than this plugin; the plugin needs an update. The kit stays.')
@@ -6081,9 +6719,18 @@ def cmd_update(args):
             chosen = zips[brand['tier']]
             argv = [python(), '-B', str(program), 'install', '--folder', str(folder), '--zip', str(chosen['path']),
                     '--json'] + (['--dry-run'] if args.dry_run else [])
-            code, out, err, failed = run_program(argv, folder, args.timeout)
+            left = min(deadline - time.monotonic(), args.timeout)
+            if left < 1:
+                result.update(status='partial', note='The update paused before installing this brand.')
+                results.append(result)
+                continue
+            if timed:
+                argv += ['--max-seconds', str(max(1, int(left)))]
+            code, out, err, failed = run_program(argv, folder, left + (3 if timed else 0))
             data = json_from(out)
-            if failed:
+            if failed and 'did not finish within' in failed:
+                result.update(status='partial', note='Install timed out. Resume the update to check its progress.')
+            elif failed:
                 result.update(status='failed', note='kit-sync ' + failed + '. Run the update again; it picks up where it '
                                                                              'stopped.')
             elif not data:
@@ -6091,9 +6738,21 @@ def cmd_update(args):
             elif data.get('status') == 'needs-confirmation':
                 result.update(status='needs-answer', note=one_line(data.get('message'), 400),
                               kit_sync_message=data.get('message'))
+            elif data.get('partial') or data.get('refresh_pending') or data.get('status') in ('partial', 'refresh_pending'):
+                result.update(status='partial', refresh_pending=data.get('refresh_pending'),
+                              note=one_line(data.get('prerequisite') or data.get('next_step') or data.get('message')
+                                            or 'Repeat the update.', 400),
+                              kit_sync_message=data.get('message'), kit_sync_status=data.get('status'))
+                if data.get('prerequisite'):
+                    result['prerequisite'] = data['prerequisite']
             elif data.get('status') == 'error' or code:
                 result.update(status='failed', note=one_line(data.get('message'), 400),
                               kit_sync_message=data.get('message'))
+            elif verdict == 'refresh_pending' and not args.dry_run and refresh_pending(folder):
+                # An older installer can say "current" without finishing the newer kit's refresh.
+                need = (text_value(pending_refresh(folder).get('refresh_prerequisite')) or
+                        'Use the installer from the matching kit to finish the pending refresh.')
+                result.update(status='partial', prerequisite=need, note=need, kit_sync_status=data.get('status'))
             else:
                 result.update(status='done', note='Dry run: nothing changed.' if args.dry_run else 'Updated to the {} kit '
                               '{}.'.format(brand['tier_name'], chosen['version'] or ''),
@@ -6130,11 +6789,34 @@ def cmd_update(args):
     if needs:
         message += ' Needs you: {}.'.format('; '.join('{} ({})'.format(item['name'], one_line(item['note'], 160).rstrip(
             '.')) for item in needs))
-    return {'schema': SCHEMA, 'command': 'update', 'workspace': str(root), 'dry_run': bool(args.dry_run),
+    pending = [item for item in results if item['status'] == 'partial']
+    reply = {'schema': SCHEMA, 'command': 'update', 'workspace': str(root), 'dry_run': bool(args.dry_run),
             'plugin_version': plugin, 'results': results, 'run': run_name,
             'note_file': rel(root, run_note_file(root, run_name)) if run_name else None, 'member_message': message,
             'how_to_continue': ("Pass on each brand's kit-sync summary in plain words (kit_sync_message), brand by brand, "
                                 'as the kit-sync skill says, and deal with anything that needs the member.')}
+    if pending:
+        ids = [item['brand'] for item in pending]
+        blocked = {item['brand']: item['prerequisite'] for item in pending if item.get('prerequisite')}
+        retry = [brand for brand in ids if brand not in blocked]
+        reply.update(status='partial', partial=True, pending_brands=ids)
+        if retry:
+            reply['resume_command'] = _resume_update(args, root, zips, retry, budget)
+        if blocked:
+            reply['prerequisites'] = blocked
+            resumable = [item['brand'] for item in pending if item.get('prerequisite') and not item.get('needs_zip')]
+            if resumable:
+                reply['after_prerequisites_command'] = _resume_update(args, root, zips, resumable, budget)
+        reply['member_message'] += ' Update unfinished for {}.'.format(names([item['name'] for item in pending]))
+        reply['how_to_continue'] = ('Use resume_command for brands ready to continue. For blocked brands resolve each '
+                                    'listed prerequisite first, then use after_prerequisites_command. Keep their '
+                                    'recommendations on hold until refresh completes.')
+        if any(item.get('needs_zip') for item in pending):
+            reply['how_to_continue'] = ('Provide the matching or newer ZIP for the brands marked needs_zip. Resolve '
+                                        'each prerequisite before continuing. Keep unfinished recommendations on hold.')
+    elif any(item['status'] == 'failed' for item in needs):
+        reply['status'] = 'error'
+    return reply
 
 
 # ---------------------------------------------------------------- all-brands scheduled tasks
@@ -6273,23 +6955,27 @@ def dashboard_after_run(root, data):
 
 
 def run_with_handoff(root, name=None, hours=36):
-    """Caiman 0.3.59: the run file whose handoff goes on All brands' reworked page: the run named, else the newest run
-    with a handoff that started in the last 36 hours; None when there is none."""
-    now = dt.datetime.now(dt.timezone.utc)
+    """Only finished runs from the current account day, including when named explicitly."""
+    moment = now()
     for path, data in all_runs(root):
-        if name:
-            if data.get('name') == name or path.stem == name:
-                return path if isinstance(data.get('handoff'), dict) else None
+        if name and data.get('name') != name and path.stem != name:
             continue
-        if not isinstance(data.get('handoff'), dict):
+        if data.get('status') != 'finished' or not isinstance(data.get('handoff'), dict):
             continue
         try:
             started = dt.datetime.fromisoformat(str(data.get('started_at')).replace('Z', '+00:00'))
-            if started.tzinfo is None:
-                started = started.replace(tzinfo=dt.timezone.utc)
+            finished = dt.datetime.fromisoformat(str(data['finished_at']).replace('Z', '+00:00')) if (
+                data.get('finished_at')) else started
+            if (not started.tzinfo or not finished.tzinfo or not started <= finished <= moment
+                    or (moment - started).total_seconds() > hours * 3600):
+                continue
         except ValueError:
             continue
-        if (now - started).total_seconds() <= hours * 3600:
+        if data['brands'] and all(
+                isinstance(entry, dict) and isinstance(entry.get('folder'), str)
+                and inside_folder(brand_folder(root, entry).resolve(), root)
+                and account_day(root, entry, started)[0] == account_day(root, entry, moment)[0]
+                for entry in data['brands']):
             return path
     return None
 
@@ -6367,20 +7053,20 @@ def cmd_dashboard(args):
         merger = max(built, key=kit_rank)[2]
         argv = [python(), str(merger), '--merge'] + [str(folder) for _, folder, _ in built] + ['--out-root', str(root)]
         handed = run_with_handoff(root, getattr(args, 'run', None))
+        if handed is None and getattr(args, 'run', None):
+            handoff_left_out = 'No finished handoff from the current account day was found for that run.'
         if handed is not None:
-            # The release review of 0.3.59: the merger is a brand's own DASHBOARD.py, and one from a kit before 0.3.59
-            # doesn't take --handoff. The plugin updates before the kits do, and a run file from 0.3.58 already holds a
-            # handoff, so the morning's merge stopped on that kit's usage text. Such a merger is run without it, and said.
+            # Older kits can accept --handoff while copying every row unconditionally.
+            # Only pass the run to a merger that retains its review context.
             try:
-                knows = "'--handoff'" in Path(merger).read_text(encoding='utf-8', errors='replace')
+                knows = '_handoff_run' in Path(merger).read_text(encoding='utf-8', errors='replace')
             except OSError:
                 knows = False
             if knows:
                 argv += ['--handoff', str(handed)]
             else:
-                handoff_left_out = ("The run's go list isn't on All brands: every brand's kit here is from before Caiman "
-                                    '0.3.59, whose DASHBOARD.py puts it there. Update the kits with kit-sync ("Update all my '
-                                    'brands"), then build the dashboard again.')
+                handoff_left_out = ("This kit cannot check the combined Go list. Update the kits with kit-sync "
+                                    '("Update all my brands"), then build the dashboard again.')
         if args.today:
             argv += ['--today', args.today]
         elif getattr(args, 'built', False):
@@ -6406,6 +7092,8 @@ def cmd_dashboard(args):
                            if isinstance(item, dict) and DAY_RE.match(str(item.get('today') or '')) and DAY_RE.match(last)
                            and str(item.get('today')) < last]
             five = data.get('five_questions') if isinstance(data.get('five_questions'), dict) else {}
+            if five.get('go_problem'):
+                handoff_left_out = five['go_problem']
             attach = [rel(root, Path(data['page']))]
             for entry in results:      # each brand's own page: as built now, or its newest as built (--built)
                 if entry.get('status') != 'built':
@@ -6566,6 +7254,7 @@ def build_parser():
     update.add_argument('--all', action='store_true', help='Install even where the kit is already current.')
     update.add_argument('--kit-sync', help='kit_sync.py, when it is not next to the caiman skill.')
     update.add_argument('--timeout', type=int, default=900, help='Seconds one brand\'s install may take.')
+    update.add_argument('--max-seconds', type=int, default=60, help='Seconds across brands. Resume partial work on exit 1. Check failed installs on exit 2.')
     routine = common(commands.add_parser('routine', help='All-brands scheduled tasks: list them, or print one prompt.'))
     routine.add_argument('action', choices=('list', 'prompt'))
     routine.add_argument('workflow', nargs='?')
@@ -6580,7 +7269,7 @@ def build_parser():
                                 'Daily Check across the brands, whose own checks built them).')
     dashboard.add_argument('--run', help="The run whose handoff (its combined go list, asks and done lines) goes on All "
                                          "brands' reworked page (Caiman 0.3.59); default: the newest run with a handoff "
-                                         'from the last 36 hours.')
+                                         'from the current account day (up to 36 hours old).')
     handoff = common(commands.add_parser('handoff', help='A session hands off: write the one page of work in flight across the '
                                                          'brands (the open runs, what waits on the owner, the last rules said).'))
     if handoff is not None and not any('--session' in action.option_strings for action in handoff._actions):
@@ -6612,7 +7301,9 @@ def main(argv=None):
             'member_message': portable_path(error)}, indent=2, ensure_ascii=True))
         return 1
     print(json.dumps(portable_values(handed(args.command, result)), indent=2, ensure_ascii=True))
-    return 0
+    if args.command == 'update' and result.get('status') == 'error':
+        return 2
+    return 1 if args.command == 'update' and result.get('partial') else 0
 
 
 def roomy_temp_folder(argv=None, need=256 * 1024 * 1024):
