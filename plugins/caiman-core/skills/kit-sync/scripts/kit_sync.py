@@ -528,6 +528,101 @@ SHIPPED_CLAUDE_MD = (
     # The July 2026 VIP and GLS+ kits.
     '650ac0ec9474d302c61c5da7296d7c5ccc273c1c17bb38dfb1cdcf7ff888218a',
     'bb1aab1a04e19fcf9867caea645cae9083912213bfcded0a955939275fea8311',
+    # Shipped VIP & GLS+ kits from Oct 2026 through 1.0.3 (VIP 118 / GLS+ 112).
+    '73a826658ef4e21ceee131492ec5c95cb386cd08315a7b0ac2a58bf1432ac4bc',
+    'f66d173f56084a75462a9c6f26b6a15b4bd01582305c85d059472fee89b6276d',
+    '69432a461d43a174ab1f9fa0daa82032e63cbbc50ed4e495400700481965a845',
+    '28c58a2b6efa49d5b2097b952a59fcd8cef169fd8d4cf3eeea4d12034aa74b41',
+    '9bf518a2018a7fa91b7299b3771189c4adb661e124fbbdc8c697bef66d9a80ae',
+    'c73fb6cecd2ff46e51183181e59270137783070a4cb16ca90e829a28c16b41e5',
+    'dd1f767b08081fb10c8b0f71438320a38eba77eaa20d6bfac6c017886a753bab',
+    '9bb838fa045a1204267aadcd4b2c2f89348e9d288896d81b67f330912a283bac',
+    'e390cc9627184b207d6604caf8e2a8e7870e4cc2ea55e6a31097fd00bd0d9235',
+    '7ca5a4be45e83de03e3f25cf693405c04301e125a8db5dbae2459712364f4e63',
+    'b015c9f3f6c8165f750567bb15b77da869bebcf69ac346943da96af315341413',
+    '5ec1842fb8aee77cdc37cd2aa5a53a562ed77119815b818da70d72efa414c6f1',
+    '2452031346eb5bf5e9709c5c305690bb6920ba0212c59630943a844911d422a6',
+    '69b21810b66733f4fd75cf4fdf33f0d6419f3bc9ea23c37cf7f12d2f273cae57',
+    'edf45f8383252271b292ac0d19f0f540433c6e5aca284cde3cd83c4fca2c0b5d',
+    '47e50670e3206a75cb3dd258250c91a5465b80e330423a5ef4db909c3392caa2',
+    'f4d26756e86b4130c78ac081c206b1bfc45c17ae14fe08edfc0c62df50cbe81e',
+    '83b68df7ca899f73409ca3f52cf65eb61737e2ba9f5a6fd1dfdeb447b2f2ec7c',
+    'a44b2fbe52cd64d2a82ae51858dda9d711cb59b2a2064b5c06fdf4be3a40754c',
+    'f74a7f8b0299e154f8b4844723ce9f5549f083a28d378209bba99b02c2bed232',
+    '263ae725aa54fb4d6922f208469ca8449c643bf287defac4466d2d207b39ac54',
+    '500243ce691b8ceb4520718010e5d07bd91a1423afd2b76a612553d17626f343',
+    '3d9764d9f353e65f6713b9792834fbbcc9e8e9c46f217b77e89d43840ac9c99e',
+    'a39188a41e8435de8914db216903b3946770dae0df20a1b333b61eea25baa672',
+    '41cdf7cb4d23ea44c230607abab44930af11b680d45ca348a28bc92c21e1f827',
+    '96c018f408a62d36d860b17e8fd6ed6ab3817c111bfab62557c60fbbbca5c669',
+    '7b9cb711c57796186dfd8c3b8a9af4ab9809ced4bed553937aea9dae29fe4da0',
+    '0ddd9d2f87b83c1143f0c16f6c45d6154aed6fd5c980e3967ed92e52b76f9526',
+    '373f12f3a48bf301cda07348ab0bfc3a5fccf84ba08f0d3c53300186850a3a92',
+    '0183503cd64c95c387ced8b8a9023f9b723f82aba526247c31e8cbe2b4b76468',
+    '41f4365996cf0f6de7fb2390710a43803b4d7335e94ca13165a357f8bb86d87d',
+    '94e01ef52dcca954a5ea9db1596bcc7159733ca27cc3f53ed495a9479582c29a',
+    'fc07e88403a63a1f10a92d6ed002609f11651f53c7b904bce551214498050cdc',
+    '063ce335930c6a50bea5b262819ba6f50bb794a5b5acb1afdb56711875cf93a2',
+    '0edd964508aee9cf0f71ad1a14fec989e1f5dd25d1aacf8d806f7e400455b697',
+    '2739c0e749a24eb33b4385fb446a64eb4c8880755698302add3e5d0536422c12',
+    'b7b0ed39c28217c8ba339de60735b0dae5682f6e4e071f79f2e572667e899991',
+    '79d26ea4cf213efdfc1f567e755bc4b58d82eda9b2ff3093e2bc3dc52f662135',
+    # 0.5.0 through 0.6.3
+    '2ccba52a4c28d90125dd6c6c2d39e97cad2abce0d12de342532871dd5d731db0',
+    '5f85b0dfc327aa5f5ff49879bc1018557d04984ea9d418fc22ee22cf76120b56',
+    '15938103c8536331eb27b50f82b47ad77b89f4db0275a9c9044ccd87845e79aa',
+    '85b36f8f945b7962fd58a92bf0a236a40b5e6630c3353598317eddb1f4c3a328',
+    'c54f4db5190b1728d1cc36790dfd2d3c150cb7778c7633407c4bab05756cdad3',
+    'ab47dbcb8792b3e81b7e643c7472c44eca1402f8204559123df90bfe59665c94',
+    '36b7945819007b4684e05984ae5863daec3fa16391becf33846368d98cf18013',
+    '99998ecfd3e711fabff8b34ae0815b0292a0fa2979af19e725118b9fc4165815',
+    'b7031b92323c024beca1356f64a1f5cc800bccf58ecf18859b0667be88c76afd',
+    '2218158e53461edcda40d002395a9494a0f77ce9ede4c3b74991811deafe2cca',
+    'b844eaff2f74f6f68866306937e3b6ae8d83d9f8f75205463561de8e5835e6a2',
+    'eee032c894991d9a50acf976c3ad5bf91cab0298f6cd38e5a1d28b132129536c',
+    '429eabfc63ea0cc1d11f1a6888d6845ec9670e9496e511f5df4d899cbd8f71ea',
+    '5066e07a63da04d4e4360532bf6bd9888bd81f3f3feb154d82d0f77073955554',
+    'aacaa8a7b7947e264a47a4124291b2225d2f1a5873ee694fa777dd90a975cff9',
+    'e8a05cb1f74a96a80721e039292fd38a5854badae58f0b0a18fec6bd9d6fc828',
+    '297ec4f82a3adebd03d0ac1c86b8aee385311c492375b8cf3aa755d4c243ba5c',
+    '911fc2a0b432a9bf6aa5c1589520a9eff0a84aebbdfe1294f32e4cf2c6180e87',
+    '9e0e98a003169bae4377774815048d40004f969d32722cf0005a2eec488fbb23',
+    'd423d5abac14a324d8da842b037e82ac882684cb3e4f817850024c86582d16d7',
+    '788f8f4e3099c86fd2bf6e93618e790e7642e8d89adf22c427bb48167281967c',
+    '9f912e5d3ee515f0fb1f474d7943cc914ffa06b87d079dcf411e28e43a28b3b0',
+    'b8d9075342ac6230d21b3453104dcdeb2e78799dc6093f50ae0eaabff3fe26d6',
+    '366fd6568d163296a21e6b99e1f84bf6233de94f259035c20cb164a67f23afa8',
+    'c46b7ea7f2de131d2d7bb5c8912d6c3ad68aac241d61993ea0762dca9d9f42f4',
+    'd9774309cd2e17f79f128e99e6a89e16dac2e932276af987996a097cdb5fc0ff',
+    '90866ace90f9dc067d40fce2dca1d5a9ca047386464a70e431ee33826ac2c7e6',  # 0.6.2 GLS+ 108
+    'd0b9af185aa4c210fca7a52bf124eea59c8f43ebc9183b2bfb3b36374d7b4889',  # 0.6.2 VIP 114
+    'dcaf4d349e7678e69fc732d8e9a3b9308872df35fc1f0ff6e6b687b13a9f964a',
+    '4b8b161126c86357c4179b451fc323f681b1ef19b3bd6343441f809ea3935f01',
+    'a0c095d3ec4199483eb9cb44fdb5095313e4959830bf41185e62a78a8940c34c',
+    '85454605cd173be6c3368cc572ac6861f5fc44793807d86f4d6877dccb5a9b61',
+    '3caeef53670feac6f0bec44da97561c3cebb78c60bc856b2f1bd4682c7d48372',
+    '5ab0729ec45ebb24935a84ca1e6a37a3c1382899cb2a9bc10d346c6cff6c6244',
+    '5e1b4441c0f3709b048a767143db86ead4ba6696a36a06c89e72e5a62d1910a5',
+    '5ce7d2156dabc4d22fe11c13b04add14f97c7daee22b1424f517300d0606a0a4',
+    '6350c5fb963865009398f2ab68a898c9df74e76a232ea1238b5c5d49420d6d4a',
+    '81dc4aa680bbc4c79a5c851684bab1368b059451e1bb50ca3c95d227d45ab60b',
+    '8f0f676477fd5406d0cbfb7d07a3ec8824e0120028c1c8ff45a6829c5d5660c0',
+    'c516e0795e95a6c668350638ae97694f1e209cf0dcc17bb3e4693bc22358f588',
+    # 1.0.0 through 1.0.3 (VIP 115-118 / GLS+ 109-112)
+    '23cf7908d2ff6bedd9c3e12ed0a0c482d6b28fcc7244459b0fe4247bb61c5ba3',
+    'cf181e1dd222f94bea0ca5b21f9a61995de04c6da0eff752f616efd553427fac',  # 1.0.0 GLS+ 109
+    'd669e96769169a79781875b497bd71805f73422e4352cabd3b5be75806a0bb11',  # 1.0.0 VIP 115
+    'b14bbf1d7bc6870a0a4266a9c6cc1fcbe39abf9fed3a99c1d86d9a5fe12084e6',
+    '44c5dd3b1f7ee310401366079c8d477541458df3cc37cfda78aeaa08182d2627',
+    '441d1395cc86d1476da64802d8b427cb9af97cdba392d6445e4032f70751cf62',
+    '6bbe3fe1178429ec0697d45c58c2df83e81e908f0d033b2e8c103057fb2af802',  # 1.0.1 GLS+ 110
+    '170b19ba2901f96fc182e4fec40235f4e3ded8fd5d635451b5577cc7988c4c9e',  # 1.0.1 VIP 116
+    '30bf7c5923fc83d2fc403da3312061a5cc19c4962712fb05bf9477d4e205cdb4',
+    '80c4a514ad4fc9334f9122323f30c7af2da73b83a2e28d65c445ca520bb653f7',
+    '39082d88e27834e5a283bcf323282e15872fadc4478d5e4b91efefaecdc550b9',  # 1.0.2 GLS+ 111
+    '5fc51f795320b96c329296a4920793501f80f90581eafd8a8c9164ecb3b7da47',  # 1.0.2 VIP 117
+    '56229bff4abc6f95ff4ea1aae809fd957f43ea469f3779742295249257e96aab',  # 1.0.3 GLS+ 112
+    'fe9bb830d56ef68934bb5854dd26bb06ca1d0ba0febff5935448bb8d16eb035d',  # 1.0.3 VIP 118
 )
 # Files of kit parts that are no longer shipped (RETIRED_TOP), as earlier kits shipped them.
 SHIPPED_RETIRED_FILES = {
@@ -698,6 +793,38 @@ SHIPPED_EARLIER_FILES = {
     "What's New — VIP Beta Upgrade — 2026-07-14.md": ('527969217e992cdaa2ab5484f18105f385e586c69438957a2168d930ec14c010',),
 }
 # END EARLIER KIT FILES
+# BEGIN CAIMAN 1.0.0 RETIRED SCRIPTS
+# Top-level V1 scripts the Caiman 1.0.0 VIP (v115) and GLS+ (v109) kits shipped that 1.0.3 and later no longer
+# ship, with their stock SHA-256 values. A folder where 1.0.0 and then 1.0.3 were unzipped by hand has no install
+# record and only the 1.0.3 RELEASE_MANIFEST.json, which doesn't list them, so kit-sync recognizes them by
+# content like SHIPPED_EARLIER_FILES: an unchanged copy is moved to _previous-kit; an edited one stays put.
+SHIPPED_100_RETIRED_SCRIPTS = {
+    'CAIMAN_CYCLE.py': ('6cd5144343d042e6a1e3e1048f7bef575b1d1cefa1d9a60de3786bfb30cd8921',),
+    'CAMPAIGN_INTENT.py': ('dd3a0488654e2b959b434a96dd5590feca5cbb97abbc0881047d739de3363899',),
+    'CHANGE_BATCH.py': ('1d6f5ddf9c665fe817feaa45e83c3c4f87769a53b71d5f70b55dabb62e9f7ec2',),
+    'CHANGE_READS.py': ('4f8709bb072a9e0e992e3f2dcc8c828c43ff8972bba723c3f79d08d0d3f3aca9',),
+    'COMPETITOR_WATCH.py': ('5f19cc784e584702d3742da2695004efe4cf6bcdbb13c4de150d17ff08c06358',),
+    'CONNECTED_REVIEW.py': ('b8ef6dca3f2eb72902cf7889ecb581f3ab55062eef0189b9a8ee0aec2a53b112',),
+    'DAILY_CHECK.py': ('28189216cb7d1a61d86edc7cf16b5e641dfa4d4dbe6d459b97fd4bcfbc24880d',),
+    'DECISION_BRIEF.py': ('692f1f3934c105b36d1ebebad612ebdcddd7af938a36b32a795e4ab94ffb30cb',),
+    'DELIVERY_CHECK.py': ('41914d296ae168748071138f6d92783515cdfb151732b37a0fb979ae2612af4a',),
+    'FINISH_LOCAL_WEEK.py': ('ac227c1260d89f8ea8fd3cbed3dc68e4111a5aaca758a6f31111a075ead11a21',),
+    'FREEHAND_DOSSIER.py': ('2ba75d0cd3454ec635e04756e4c7e40ce2e3221daeb0993a399b6570babecdd1',),
+    'GO_CARDS.py': ('7c57c4487dc72f071e2409fd503668f6a5ff5f4072c853a5be34dffa56d952c4',),
+    'GROWTH_REVIEW.py': ('4627d6ca1cd1924797196713d81815efcc27ddccb1361f4b585dbfdcc202c190',),
+    'LISTING_REVIEW.py': ('d910e89fd515b9e7a082991e9776450853c18578c6e7710c6a61a91a05290ca5',),
+    'MEASURE_CHANGES.py': ('1a2863357633af9584180fe0f4f25b5948a0e83e20768b246bb2e556e9b9668b',),
+    'MONEY_LEAKS.py': ('ed9eba845c4ebd66643a2257cbbb35ed6fd2a6637e46967a7fb160e8aea3997f',),
+    'NEXT_STEP.py': ('4a55a5799e151cdc70371e1a8f59e0a3590a85adb02ea49c8cc6b9c6c42a8cfd',),
+    'PLACEMENT_ENGINE.py': ('4942fd7a70bef7e11366d72721a6d4bb472538c542238405165758e1b173d420',),
+    'PRE_PULL_SYNC.py': ('541e86b1c6bebcb24b882a0475f939c7e19d2bc036437919a1632b125d3b13f3',),
+    'READ_ONLY_REVIEW.py': ('1cc5f125e62df567990ebbea29c7bd7a41bd1d80b4f04365478c9098ba021a03',),
+    'RULE_CHECK.py': ('29d86d2ca97f499bc5787353dcb62ff985ff1a4280c9aa7be54a75ac98e54a82',),
+}
+# END CAIMAN 1.0.0 RETIRED SCRIPTS
+for _rel, _digests in SHIPPED_100_RETIRED_SCRIPTS.items():
+    SHIPPED_EARLIER_FILES[_rel] = tuple(sorted(set(SHIPPED_EARLIER_FILES.get(_rel, ())) | set(_digests)))
+del _rel, _digests
 
 
 class KitSyncError(Exception):
@@ -1953,6 +2080,22 @@ def without_old_kit_text(text, old_kit_hashes):
     return None
 
 
+def _known_claude_hashes(root, recorded=None):
+    """All SHA-256 values of unchanged kit CLAUDE.md files known for this folder:
+    install records, historical shipped kits, the current RELEASE_MANIFEST.json,
+    and any archived RELEASE_MANIFEST.json in _previous-kit/."""
+    if recorded is None:
+        recorded = recorded_kit_files(root)
+    hashes = set(recorded.get(CLAUDE_FILE) or ()) | set(SHIPPED_CLAUDE_MD)
+    hashes |= set(manifest_kit_versions(root).get(CLAUDE_FILE) or ())
+    prev_dir = root / PREVIOUS_DIR
+    if prev_dir.is_dir() and not prev_dir.is_symlink():
+        for path in sorted(prev_dir.glob('*/RELEASE_MANIFEST.json')):
+            if not path.is_symlink():
+                hashes |= set(manifest_kit_versions(path.parent).get(CLAUDE_FILE) or ())
+    return hashes
+
+
 def earlier_kit_text_left(root, recorded=None):
     """True when CLAUDE.md still holds an earlier kit's CLAUDE.md, unchanged, outside the Caiman section.
 
@@ -1965,9 +2108,7 @@ def earlier_kit_text_left(root, recorded=None):
     spans = _spans(existing, START_RE, END_RE)
     if not spans:
         return False
-    if recorded is None:
-        recorded = recorded_kit_files(root)
-    old_hashes = set(recorded.get(CLAUDE_FILE) or ()) | set(SHIPPED_CLAUDE_MD)
+    old_hashes = _known_claude_hashes(root, recorded)
     # Merging the Caiman section with itself changes nothing else, so only earlier kit text would go.
     _merged, how = merge_claude_md(existing, existing[spans[0][0]:spans[0][1]], old_hashes)
     return how.startswith('replaced the previous kit version')
@@ -2493,9 +2634,44 @@ def earlier_kit_candidate(rel, kit_paths):
                 or any(rel == top or rel.startswith(top + '/') for top in RETIRED_TOP))
 
 
+def manifest_kit_leftovers(root, kit_paths, *, include_current=True):
+    """Unchanged files listed in the folder's prior RELEASE_MANIFEST.json (or archived manifests under
+    _previous-kit/) that the incoming/installed kit no longer ships.
+
+    Covers folders unpacked by hand (no .caiman/kit-installations/ record) and heals folders previously
+    upgraded before a prior manifest was consulted. Only byte-identical unchanged kit copies are returned;
+    member-modified files and member-owned paths always stay in place.
+    """
+    sources = []
+    if include_current:
+        sources.append(manifest_kit_versions(root))
+    prev_dir = root / PREVIOUS_DIR
+    if prev_dir.is_dir() and not prev_dir.is_symlink():
+        for mpath in sorted(prev_dir.glob('*/RELEASE_MANIFEST.json')):
+            if not mpath.is_symlink():
+                sources.append(manifest_kit_versions(mpath.parent))
+    manifest_map = {}
+    for entries in sources:
+        for rel, digests in entries.items():
+            manifest_map.setdefault(rel, set()).update(digests)
+    found = []
+    for rel, digests in sorted(manifest_map.items()):
+        if not digests or not earlier_kit_candidate(rel, kit_paths):
+            continue
+        path = root / rel
+        try:
+            st = os.lstat(str(path))
+            if not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode) and sha256_file(path) in digests:
+                found.append(rel)
+        except OSError:
+            pass
+    return found
+
+
 def earlier_kit_leftovers(root, kit_paths):
-    """Unchanged files the July to September 2026 kits left that the installed kit no longer has. An update by an
-    older kit-sync leaves them; the next install moves them to _previous-kit."""
+    """Unchanged files the July to September 2026 kits, or the Caiman 1.0.0 retired V1 scripts, left that the
+    installed kit no longer has. An update by an older kit-sync or a kit unzipped by hand leaves them; the next
+    install moves them to _previous-kit."""
     found = []
     for rel, digests in sorted(SHIPPED_EARLIER_FILES.items()):
         if not earlier_kit_candidate(rel, kit_paths):
@@ -2928,6 +3104,10 @@ def _install(folder, kit, plugin, tier, switch_tier, dry_run, source_label):
     # no longer has is retired; a changed one stays where it is (earlier_kit_candidate says which places stay).
     retiring = set(retire)
     retire += [rel for rel in earlier_kit_leftovers(root, kit.files) if rel not in retiring]
+    retiring = set(retire)
+    # Fallback for kits unpacked by hand (no .caiman/kit-installations/) or prior upgrades that left unchanged
+    # retired files on disk: retire byte-identical copies listed in RELEASE_MANIFEST.json / _previous-kit/.
+    retire += [rel for rel in manifest_kit_leftovers(root, kit.files, include_current=True) if rel not in retiring]
     left_in_place = []
     retire += old_skills_folder(root, retire, kit.files, left_in_place)
     retire = whole_folders(root, retire, kit.files)
@@ -2975,7 +3155,7 @@ def _install(folder, kit, plugin, tier, switch_tier, dry_run, source_label):
         existing = None
         if target.is_file():
             existing = target.read_bytes().decode('utf-8', 'surrogateescape')
-        old_hashes = set(recorded.get(CLAUDE_FILE) or ()) | set(SHIPPED_CLAUDE_MD)
+        old_hashes = _known_claude_hashes(root, recorded)
         kit_text = kit.files[CLAUDE_FILE].decode('utf-8', 'replace')
         merged, how = merge_claude_md(existing, kit_text, old_hashes)
         if how != 'unchanged':
@@ -5148,9 +5328,10 @@ def kit_status(folder, plugin=None, tier=None):
                   'them by hand ({}).'.format(KIT_SKILLS, " The last kit install couldn't put them there either."
                                               if as_dict(last_install_record(root)).get('skills_left_for_member') else '',
                                               SKILLS_BY_HAND))
-    # Files the July to September 2026 kits left, when an older kit-sync installed the current kit.
+    # Files earlier kits left behind that the current kit no longer ships (including manual-unzip upgrades).
     kit_paths = set(manifest_hashes) if current['present'] and not side else set()
-    leftovers = earlier_kit_leftovers(root, kit_paths) if kit_paths else []
+    leftovers = sorted(set(earlier_kit_leftovers(root, kit_paths))
+                       | set(manifest_kit_leftovers(root, kit_paths, include_current=False))) if kit_paths else []
     if verdict == 'current' and (copies['move'] or retired or leftovers):
         advice += ' Running the install again tidies up the old copies listed below.'
     retired_refs = audit_routine_skills(root)
