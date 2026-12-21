@@ -1,6 +1,6 @@
 ---
 name: kit-sync
-description: "Installs or updates a member's Caiman kit (scripts, guides, and .claude/skills/) in their business folder while keeping all member work safe in _previous-kit/YYYY-MM-DD/. (Caiman 1.0.0)"
+description: "Installs or updates a member's Caiman kit (scripts, guides, and .claude/skills/) in their business folder while keeping all member work safe in _previous-kit/YYYY-MM-DD/. (Caiman 1.0.3)"
 ---
 
 # Caiman Kit Sync
@@ -32,7 +32,17 @@ Before fetching a kit, use this session's download check. If untested, run `../c
   When `get_kit_download` supplies a SHA-256, include `--sha256 "<server checksum>"`. If verification fails, get a fresh download.
 - **Multi-brand workspace** · Run `python3 ../caiman/scripts/workspace.py update-plan --workspace "<folder>"`, then `python3 ../caiman/scripts/workspace.py update --workspace "<folder>" --zip "<downloaded kit.zip>" --max-seconds 60`. Repeat `--zip` for each membership needed. Keep brands isolated.
 - **Unfinished install** · A partial exit 1 or `refresh_pending` means the upgrade still has work to do. Check each affected brand for a prerequisite, complete it, then follow `resume_command` or repeat the same install. Check status again. Use recommendations only after the refresh finishes.
-- **Upgrades:** `kit_sync.py` runs `RUNTIME_UPDATE.py` on VIP (preserving settings/schedules) and archives unchanged retired skills/guides to `_previous-kit/<date>/` while naming any member-edited files.
+- **Upgrades:** `kit_sync.py` runs `RUNTIME_UPDATE.py` on VIP (preserving settings/schedules) and archives unchanged retired skills/guides to `_previous-kit/<date>/` while naming any member-edited files. After the Go list refresh, it rebuilds the existing local dashboard from saved data. Follow `dashboard_refresh.next_step` and `dashboard_refresh.resume_command` before using an unfinished page.
+
+### Damaged local fact store
+
+Only for `database_needs_attention`, offer a rebuild of the derived V6 database from saved reports. Get the member's approval first. Close Caiman and all other database users, pause sync, and work on the local computer with enough space for both a backup and a rebuild. Never run this through a connected-folder mount, on a hosted folder or as an automatic retry.
+
+```bash
+python3 scripts/kit_sync.py recover-fact-store --folder "<business folder>" --offline
+```
+
+On `rebuilt`, tell the member where the original files were saved and repeat the interrupted install. If the command stops, preserve the database, reports, journals and backup folders for review. Never remove a lock, delete a journal, or swap databases by hand.
 
 ## 3. Move Aside Unmanaged Copies (With Member Approval)
 

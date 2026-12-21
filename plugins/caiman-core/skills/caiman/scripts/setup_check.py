@@ -274,7 +274,7 @@ ROUTE_FIRST = ("Before any work on a request, and before your first output on it
                "than the skill is fine, with the reason said up front. Never say a tool or the account can't do something "
                'from memory or an old note: check it first. A new piece of work while an earlier request is still open '
                'takes --new-request, so its own skills are named alone (open_first.carried says when an earlier request '
-               'is carried). With no request from the member (a greeting, "what\'s next?"), run NEXT_STEP.py instead.')
+               'is carried). With no request from the member (a greeting, "what\'s next?"), run Caiman V2 (`python3 FACT_ETL.py sync --project-root . --if-stale --max-seconds 60` && `python3 -m caiman_v2 run --brand-dir . --out-dir outputs/v2`) and read `outputs/v2/decision_package.json` instead.')
 
 
 SKILL_USE_LOG = 'outputs/skill-use.jsonl'
@@ -3015,17 +3015,16 @@ def check_deep_seed(root, zone=None):
         return make_check(
             'deep_seed', 'Deep Seed', ATTENTION, "Deep Seed hasn't finished: your read-only review doesn't have your sales by "
                                                  "product yet, so your plan can't start.",
-            next_step='The read-only review ({}) has no sales by product (the Business Report by child ASIN), so the plan '
-                      "can't rank anything yet. NEXT_STEP.py names the step that adds it (the caiman skill, section 4).".format(
+            next_step='The read-only review ({}) has no sales by product (the Business Report by child ASIN), so Caiman V2 '
+                      "can't rank anything yet. Save the Business Report, sync SQLite (`FACT_ETL.py sync`), and run `python3 -m caiman_v2 run --brand-dir . --out-dir outputs/v2`.".format(
                           reviews[0][1]),
             member_next='Claude finishes Deep Seed with you.', short="Deep Seed hasn't finished",
             details={'read_only_review': reviews[0][1], 'currency': reviews[0][2], 'reviews': len(reviews)})
     return make_check(
         'deep_seed', 'Deep Seed', ATTENTION, "Deep Seed hasn't finished, so your plan and weekly reviews aren't "
                                              "running yet.",
-        next_step='No business view yet (no operating-view.json under Reviews/). Finish Deep Seed: '
-                  "NEXT_STEP.py names the step, and while its stage is DEEP_SEED, start it without waiting (the caiman "
-                  "skill, section 4).",
+        next_step='No business view yet (no operating-view.json under Reviews/). Finish Deep Seed per INITIAL HISTORY SEED.md, '
+                  "sync SQLite (`FACT_ETL.py sync`), and run `python3 -m caiman_v2 run --brand-dir . --out-dir outputs/v2`.",
         member_next='Claude finishes Deep Seed with you.', short="Deep Seed hasn't finished")
 
 
@@ -3538,7 +3537,7 @@ def check_vip(root, now, zone=None):
                 'vip_machine', label, OK, "The VIP Machine works in US dollars only for now, so it isn't set up for your "
                                           "business in {}; your plan runs without it.".format(foreign),
                 next_step='This business sells in {}. Don\'t set up the VIP Machine (it works in US dollars only for now); '
-                          'NEXT_STEP.py names the next step, and every step runs without the VIP Machine.'.format(foreign),
+                          'Caiman V2 (`python3 -m caiman_v2 run --brand-dir . --out-dir outputs/v2`) runs every step without the VIP Machine.'.format(foreign),
                 details={'outside_us_dollars': foreign})]
         return [make_check(
             'vip_machine', label, ATTENTION, "The VIP Machine isn't set up yet; that's Deep Seed's last step.",
@@ -3717,9 +3716,9 @@ def check_close_receipt(root, no_write=False):
                   '.caiman-<name>-repair-v1 or .caiman-<name>-repair-v7, in the business folder or a folder above it' + seen
                   + '. It looks like an old installer copy, so a tidy may have removed it. Ask the member to put that folder '
                   'back where it was from the recycle bin (OneDrive, Dropbox and Google Drive keep deleted files for a '
-                  'while) or a backup, then run this check again. Until then FINISH_LOCAL_WEEK.py stops at its record '
-                  'step ("legacy run migration requires exactly one completed installer anchor"); the review itself and '
-                  'everything else still work. If it can\'t be found, send it to the Caiman team as a flag (report_flag, '
+                  'while) or a backup, then run this check again. Until then legacy weekly record closure is paused '
+                  '("legacy run migration requires exactly one completed installer anchor"); Caiman V2 daily and weekly reviews '
+                  'still work cleanly. If it can\'t be found, send it to the Caiman team as a flag (report_flag, '
                   'with the member\'s go): don\'t edit the VIP Machine\'s state files to get past it.',
         member_next="Claude tells you which folder to put back from your recycle bin or a backup; it's a small folder "
                     "whose name starts with .caiman- and ends with -repair-v1 or -repair-v7.",

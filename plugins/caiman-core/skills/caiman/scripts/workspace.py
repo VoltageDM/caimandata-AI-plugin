@@ -415,6 +415,14 @@ def plain_day(day):
     return '{} {}, {}'.format(MONTHS[day.month - 1], day.day, day.year)
 
 
+def plain_since(raw):
+    """Format a 'since' value: calendar day verbatim for YYYY-MM-DD (no TZ shift), localized plain_date for timestamps."""
+    m = parse_time(raw)
+    if not m:
+        return ''
+    return plain_date(m) if 'T' in str(raw) else plain_day(m.date())
+
+
 def plain_time(moment):
     """'November 24, 2026 at 11:31 AM Mountain time': in the zone the pages show, with its name beside it (page_zone)."""
     local = at_page(moment)
@@ -425,6 +433,8 @@ def plain_time(moment):
 
 def one_line(text, limit=300):
     text = ' '.join(str(text or '').split())
+    if limit is None:
+        return text
     return text if len(text) <= limit else text[:limit - 3] + '...'
 
 
@@ -1960,7 +1970,252 @@ def next_step(folder, seconds):
     guide = guide_folder(folder)
     program = guide / 'NEXT_STEP.py'
     if not program.is_file():
-        return None, "this brand's kit has no NEXT_STEP.py (it's older than Caiman 0.3.6); update the kit first"
+        folder_p = Path(folder)
+        pkg_p = folder_p / 'outputs' / 'v2' / 'decision_package.json'
+        if (guide / 'caiman_v2').is_dir() or pkg_p.is_file():
+            queue = []
+            waiting_on_member = []
+            stage = 'v2_ready'
+            pol_p = folder_p / 'brand_policy.json'
+            monitor_only = False
+            ads_owner_note = ''
+            if pol_p.is_file():
+                try:
+                    pol_d = json.loads(pol_p.read_text(encoding='utf-8'))
+                    monitor_only = str(pol_d.get('ads_execution_mode') or 'active').strip().lower() == 'monitor_only'
+                    ads_owner_note = str(pol_d.get('ads_owner_note') or '').strip()
+                except (OSError, ValueError):
+                    pass
+            if pkg_p.is_file():
+                try:
+                    pkg = json.loads(pkg_p.read_text(encoding='utf-8'))
+                    as_of = str(pkg.get('as_of_date') or '')
+                    expires_at_s = str(pkg.get('expires_at') or '').strip()
+                    pkg_expired = True
+                    if expires_at_s:
+                        try:
+                            exp_dt = dt.datetime.fromisoformat(expires_at_s.replace('Z', '+00:00'))
+                            if exp_dt.tzinfo is None:
+                                exp_dt = exp_dt.replace(tzinfo=dt.timezone.utc)
+                            pkg_expired = dt.datetime.now(dt.timezone.utc) > exp_dt
+                        except ValueError:
+                            pkg_expired = True
+                    ads_decs = [d for d in (pkg.get('ads_decisions') or []) if isinstance(d, dict)]
+                    st_decs = [d for d in (pkg.get('search_term_decisions') or []) if isinstance(d, dict)]
+                    lst_decs = [d for d in (pkg.get('listing_decisions') or []) if isinstance(d, dict)]
+                    guarded = [g for g in (pkg.get('guarded_items') or []) if isinstance(g, dict)]
+                    pulse_d = pkg.get('account_pulse') if isinstance(pkg.get('account_pulse'), dict) else {}
+                    deals = [dl for dl in (pulse_d.get('active_deals') or pkg.get('active_deals') or []) if isinstance(dl, dict)]
+                    wgr = pkg.get('weekly_growth_review') or {}
+                    stock_watch = [sw for sw in (wgr.get('stock_watch') or []) if isinstance(sw, dict)]
+                    lc_sigs = [s for s in (wgr.get('lifecycle_signals') or []) if isinstance(s, dict) and s.get('recommended_mode')]
+
+                    # 0. Urgent imminent shelf stock-outs (< 5d shelf cover on active velocity SKUs!)
+                    imminent_sw = [
+                        sw for sw in stock_watch
+                        if sw.get('status') == 'imminent_stockout'
+                        or (sw.get('fulfillable_cover_days') is not None and 0 < float(sw['fulfillable_cover_days']) <= 5.0 and float(sw.get('units_per_day') or 0) >= 2.0)
+                    ]
+                    if imminent_sw:
+                        sw0 = imminent_sw[0]
+                        sw_parts = [
+                            f"{s.get('asin')} ({s.get('fulfillable_cover_days')}d shelf cover, {s.get('fulfillable')}u @ {s.get('units_per_day')}/d)"
+                            for s in imminent_sw[:3]
+                        ]
+                        queue.append({
+                            'kind': 'measure',
+                            'overdue': True,
+                            'title': f"Imminent shelf stock-out on {sw0.get('family') or sw0.get('asin')} ({sw0.get('fulfillable_cover_days')}d shelf cover)",
+                            'why': f"{len(imminent_sw)} hero SKU(s) under 5d shelf cover: {'; '.join(sw_parts)} — check FBA replenishment/ads throttle",
+                            'workflow': 'daily-check',
+                            'family': sw0.get('family'),
+                            'goal': 'Prevent imminent stock-out on high-velocity hero SKUs',
+                            'what_you_get': 'Replenishment/price/PPC throttle action before shelf hits 0',
+                            'needs_from_member': [],
+                            'agent_command': None,
+                        })
+
+                    # 1. Expiring deals / OOS products inside active promotions
+                    for dl in deals:
+                        if dl.get('oos_count', 0) > 0 or dl.get('expiring_soon'):
+                            rev_s = f"${float(dl['revenue']):,.0f} rev · " if dl.get('revenue') else ''
+                            oos_short = f"{dl['oos_count']} OOS · " if dl.get('oos_count') else ''
+                            oos_s = f" · {dl['oos_count']} SKU(s) OOS ({', '.join((dl.get('oos_products') or [])[:4])})" if dl.get('oos_count') else ''
+                            queue.append({
+                                'kind': 'measure',
+                                'overdue': bool(dl.get('oos_count') or int(dl.get('days_left') or 0) == 0),
+                                'title': f"Review active deal '{dl.get('name')}' ({rev_s}{oos_short}ends {dl.get('end_date')})",
+                                'why': f"{rev_s}{dl.get('days_left')}d left{oos_s}",
+                                'workflow': 'daily-check',
+                                'family': None,
+                                'goal': 'Protect promotion margin and restock/pull OOS items',
+                                'what_you_get': 'Live promotion pacing and OOS risk action',
+                                'needs_from_member': [],
+                                'agent_command': None,
+                            })
+                            break
+
+                    # 2. Ads decisions (NEVER emit execution steps for monitor_only brands or expired packages!)
+                    exec_ads = [d for d in ads_decs if not d.get('advisory_only') and d.get('copy_command')] if not pkg_expired else []
+                    if monitor_only:
+                        stage = 'monitor_only'
+                        if ads_decs:
+                            top_a = ads_decs[0]
+                            queue.append({
+                                'kind': 'results',
+                                'title': f"Send external-operator ads feedback ({len(ads_decs)} monitored move(s))",
+                                'why': f"Monitor-only ({ads_owner_note or 'external operator'}): top item {top_a.get('campaign_name')} — {top_a.get('action_badge')}",
+                                'workflow': 'daily-check',
+                                'family': None,
+                                'goal': 'Share read-only PPC feedback without executing writes',
+                                'what_you_get': 'Operator-ready feedback notes from outputs/v2/Caiman Dashboard V2.html',
+                                'needs_from_member': [],
+                                'agent_command': None,
+                            })
+                    elif exec_ads:
+                        top_a = exec_ads[0]
+                        imp = f" ({top_a['est_impact_label']})" if top_a.get('est_impact_label') else ''
+                        queue.append({
+                            'kind': 'continue',
+                            'title': f"Review & approve {len(exec_ads)} V2 ads move(s) (top: {top_a.get('campaign_name')})",
+                            'why': f"As of {as_of}: {top_a.get('action_badge')}{imp} — open outputs/v2/Caiman Dashboard V2.html",
+                            'workflow': 'daily-check',
+                            'family': None,
+                            'goal': 'Apply approved bid, placement, and budget moves via go command',
+                            'what_you_get': 'Verified MCP execution + post-write read-back + undo ledger',
+                            'needs_from_member': [f"Review {len(exec_ads)} card(s) in Caiman Dashboard V2.html and paste `go`"],
+                            'agent_command': None,
+                        })
+                        waiting_on_member.append({
+                            'title': f"{len(exec_ads)} ads decision(s) ready in V2 dashboard",
+                            'since': as_of,
+                            'ask': f"Approve top move ({top_a.get('campaign_name')}) or copy `go` from Caiman Dashboard V2.html",
+                            'stale': False,
+                        })
+
+                    # 3. Severe 7d deterioration reviews
+                    det_rows = [g for g in guarded if g.get('guard_code') == 'deterioration_review']
+                    if det_rows:
+                        d0 = det_rows[0]
+                        queue.append({
+                            'kind': 'measure',
+                            'overdue': True,
+                            'title': f"Inspect severe 7d bleed on {d0.get('campaign_name')} ({d0.get('entity_label')})",
+                            'why': str(d0.get('reason') or ''),
+                            'workflow': 'daily-check',
+                            'family': None,
+                            'goal': 'Decide manual cut vs listing/price fix',
+                            'what_you_get': 'Root cause of 7d vs 30d ACoS deterioration',
+                            'needs_from_member': [],
+                            'agent_command': None,
+                        })
+
+                    # 4. Search-term negatives/harvests (respect pkg_expired and ANY requires_review across batch!)
+                    exec_st = [d for d in st_decs if not d.get('advisory_only') and d.get('copy_command')] if not pkg_expired else []
+                    if exec_st and not monitor_only:
+                        s0 = exec_st[0]
+                        flagged_st = [d for d in exec_st if d.get('requires_review')]
+                        needs_rev = bool(flagged_st)
+                        rev_tag = "requires review" if len(flagged_st) == 1 else f"{len(flagged_st)} require review"
+                        st_title = (
+                            f"Review & confirm {len(exec_st)} search-term move(s) (top: '{s0.get('search_term')}', {rev_tag})"
+                            if needs_rev
+                            else f"Apply {len(exec_st)} search-term move(s) (top: '{s0.get('search_term')}')"
+                        )
+                        queue.append({
+                            'kind': 'work',
+                            'title': st_title,
+                            'why': str(s0.get('summary_line') or ''),
+                            'workflow': 'daily-check',
+                            'family': None,
+                            'goal': 'Review flagged terms before cutting bleeders or harvesting winners' if needs_rev else 'Cut zero-order bleeders and harvest proven winners',
+                            'what_you_get': 'Executable negative exact & harvest moves in V2 dashboard',
+                            'needs_from_member': ['Confirm flagged review note(s) before applying'] if needs_rev else [],
+                            'agent_command': None,
+                        })
+
+                    # 5. Listing / SQP levers & lifecycle transitions
+                    if lc_sigs:
+                        s0 = lc_sigs[0]
+                        queue.append({
+                            'kind': 'results',
+                            'title': f"{s0.get('family')}: {s0.get('label')}",
+                            'why': str(s0.get('reason') or ''),
+                            'workflow': 'weekly-review',
+                            'family': s0.get('family'),
+                            'goal': f"Confirm mode toggle to {s0.get('recommended_mode')}",
+                            'what_you_get': 'Updated family target TACoS / ACoS objective',
+                            'needs_from_member': [],
+                            'agent_command': None,
+                        })
+                    elif lst_decs:
+                        l0 = lst_decs[0]
+                        l_head = str(l0.get('action_headline') or l0.get('headline') or l0.get('concrete_test') or 'Fix top conversion/CTR leak').strip()
+                        queue.append({
+                            'kind': 'work',
+                            'title': f"Listing action · {l0.get('family')}: {l_head}",
+                            'why': str(l0.get('concrete_test') or l_head),
+                            'workflow': 'weekly-review',
+                            'family': l0.get('family'),
+                            'goal': 'Fix top SQP/AI-shopping conversion or CTR leak',
+                            'what_you_get': 'Targeted creative/copy/price test grounded in SQP',
+                            'needs_from_member': [],
+                            'agent_command': None,
+                        })
+
+                    # 6. Sell-out over-ad-limit bleed & cash recovery pacing (not gated behind empty queue!)
+                    so_bleed = [g for g in guarded if g.get('guard_code') == 'sell_out_over_ad_limit']
+                    so_rows = [g for g in guarded if g.get('guard_code') == 'sell_out_monitoring']
+                    if so_bleed:
+                        sb0 = so_bleed[0]
+                        queue.append({
+                            'kind': 'measure',
+                            'overdue': True,
+                            'title': f"Cut sell-out ad bleed on {sb0.get('campaign_name')} ({len(so_bleed)} over-limit campaign(s))",
+                            'why': str(sb0.get('reason') or ''),
+                            'workflow': 'daily-check',
+                            'family': None,
+                            'goal': 'Stop cash-negative spend above sell-out ad limit',
+                            'what_you_get': 'Sell-out ad bleed & deadline pace review in V2 dashboard',
+                            'needs_from_member': [],
+                            'agent_command': None,
+                        })
+                    elif not queue and so_rows:
+                        so0 = so_rows[0]
+                        queue.append({
+                            'kind': 'results',
+                            'title': f"Track sell-out cash pace ({len(so_rows)} campaign(s), top: {so0.get('campaign_name')})",
+                            'why': str(so0.get('reason') or ''),
+                            'workflow': 'daily-check',
+                            'family': None,
+                            'goal': 'Monitor cash-basis sell-out pacing vs target deadline',
+                            'what_you_get': 'Cash recovery pacing status in V2 dashboard',
+                            'needs_from_member': [],
+                            'agent_command': None,
+                        })
+                except (OSError, ValueError):
+                    pass
+            if not queue:
+                queue.append({
+                    'kind': 'results',
+                    'title': 'Refresh Caiman V2 Daily Check (sync fact store & rebuild dashboard)',
+                    'why': 'Run FACT_ETL.py sync && python3 -m caiman_v2 run --brand-dir . --out-dir outputs/v2',
+                    'workflow': 'daily-check',
+                    'family': None,
+                    'goal': 'Keep V2 P&L, ads, and listing decisions current',
+                    'what_you_get': 'Fresh outputs/v2/Caiman Dashboard V2.html and decision_package.json',
+                    'needs_from_member': [],
+                    'agent_command': 'python3 FACT_ETL.py sync --project-root . && python3 -m caiman_v2 run --brand-dir . --out-dir outputs/v2',
+                })
+            return {
+                'status': 'NEXT_STEP_READY',
+                'engine': 'caiman_v2',
+                'stage': stage,
+                'next': queue[0],
+                'queue': queue[1:5],
+                'waiting_on_member': waiting_on_member,
+            }, None
+        return None, "this brand's kit has no caiman_v2 or NEXT_STEP.py; update the kit first"
     code, out, err, failed = run_program([python(), '-B', str(program), '--project-root', str(folder)], folder, seconds)
     data = json_from(out)
     if failed:
@@ -2040,12 +2295,17 @@ def brand_scope_step(alert, brands):
 
 
 def plan_scope(root, brand, folder):
-    """For the plan (Caiman 0.3.17): a brand whose VIP Machine has a brand scope in force while the business view its
-    plan was made from (NEXT_STEP.py's last-plan.json) covers the whole seller account or an earlier list of its
-    products: {'covers', 'note', 'members', 'families' (family ID -> its ASINs)}. None otherwise."""
+    """Check whether active brand_scope_tags are applied in the brand's current V2 decision package (or legacy view)."""
     scope = scope_in_force(root, brand)
     if (scope or {}).get('mode') != 'brand_in_account':
         return None
+    # Prefer V2 decision_package.json provenance when V2 is installed!
+    v2_pkg_p = folder / 'outputs' / 'v2' / 'decision_package.json'
+    if v2_pkg_p.is_file():
+        v2_pkg = as_dict(read_json(v2_pkg_p, 16 * 1024 * 1024))
+        v2_scope = as_dict(as_dict(v2_pkg.get('data_provenance')).get('brand_scope'))
+        if v2_scope.get('active') and int(v2_scope.get('excluded_asin_count') or 0) > 0:
+            return None
     last = as_dict(read_json(folder / '.caiman' / 'plan' / 'last-plan.json', 16 * 1024 * 1024))
     if not last.get('view'):
         return None
@@ -2250,8 +2510,8 @@ def cmd_plan(args):
     if waiting:
         lines += ['## Waiting on you', '']
         lines += ['- **{}**: {}{}{}'.format(item['brand_name'], item['title'] or 'a decision',
-                                            ' (since {})'.format(plain_date(parse_time(item['since'])))
-                                            if parse_time(item.get('since')) else '',
+                                            ' (since {})'.format(plain_since(item.get('since')))
+                                            if plain_since(item.get('since')) else '',
                                             ': ' + item['ask'] if item.get('ask') else '') for item in waiting]
         lines.append('')
     first = [step for step in steps if step['position'] == 0]
@@ -3074,6 +3334,13 @@ def workflow_rules(root, data, entry, workflow, guide):
                      'review" heading, one "- " bullet per item with its numbers and window; it is not a proposal. Save '
                      'the check in Reviews/daily/ named for the '
                      'account\'s date (YYYY-MM-DD.md), where the weekly review reads it.')
+        if (guide / 'caiman_v2').is_dir():
+            rules.append("Follow Caiman V2 Daily Check (OUTCOME WORKFLOWS.md section 2 & caiman_v2/CLAUDE_V2_PLAYBOOK.md): "
+                         "pull stale read-only connector reports, run python3 FACT_ETL.py sync --project-root . --if-stale --max-seconds 60, "
+                         "then run python3 -m caiman_v2 run --brand-dir . --out-dir outputs/v2 to generate outputs/v2/decision_package.json "
+                         "and outputs/v2/Caiman Dashboard V2.html. Reply concisely (<=250 words) from decision_package.json and wait for explicit go. "
+                         "Drive approved go <sha8>:<id> writes strictly through python3 -m caiman_v2 go|close|undo.")
+            return rules
         if (guide / 'CAIMAN_CYCLE.py').is_file():
             rules.append("Follow OUTCOME WORKFLOWS.md section 2 in this business folder. Use --project-root . and "
                          "the original CLIENT_START.py daily_check.date for YYYY-MM-DD, even after midnight. "
@@ -3081,8 +3348,10 @@ def workflow_rules(root, data, entry, workflow, guide):
                          "save outstanding reads and check DAILY_CHECK.py status --date YYYY-MM-DD. When may_finish is true, "
                          "run CAIMAN_CYCLE.py daily --project-root . --date YYYY-MM-DD --max-seconds 60 --dossier. "
                          "Follow resume_command only on partial. Stop on error and report failed_stage. "
-                         "Complete Freehand review in operator-output. Record every rejected card with CAIMAN_CYCLE.py publish "
-                         "--project-root . --date YYYY-MM-DD --hold <full IDs> --reason <why> before handoff. "
+                         "Review each decision once with Freehand in operator-output. Keep risks beside the recommendation. "
+                         "Use CAIMAN_CYCLE.py publish --project-root . --date YYYY-MM-DD --note <full IDs> --reason <risk>. "
+                         "Only an explicit instruction or a specific factual blocker warrants CAIMAN_CYCLE.py publish "
+                         "--project-root . --date YYYY-MM-DD --hold <full IDs> --basis member|evidence --reason <why> before handoff. "
                          "After any standalone dashboard rebuild run CAIMAN_CYCLE.py publish. Match the remaining "
                          "CHANGE_BATCH.py go-options to the review and run DAILY_CHECK.py verify --strict --date YYYY-MM-DD.")
             return rules
@@ -3184,6 +3453,19 @@ def workflow_rules(root, data, entry, workflow, guide):
                          "build's answer says it (a figure not read is missing, never 0). The run's finish puts the "
                          "brands' pages together; publishing or deploying a page is not part of this run.")
     if workflow in ('weekly-growth-review', 'advertising-weekly-review', 'vip-weekly-loop'):
+        if (guide / 'caiman_v2').is_dir():
+            if entry.get('tier') == 'gls-plus':
+                rules.append("Follow Caiman V2 Weekly Growth Review (OUTCOME WORKFLOWS.md section 3 & caiman_v2/CLAUDE_V2_PLAYBOOK.md): "
+                             "save this week's Seller Central & Ads exports (MANUAL DATA GUIDE.md), run python3 FACT_ETL.py sync --project-root . --if-stale --max-seconds 60, "
+                             "then run python3 -m caiman_v2 run --brand-dir . --out-dir outputs/v2 and present the 5-part Monday Growth Review "
+                             "(weekly_growth_review + ai_shopping + pnl + ads_decisions). Wait for explicit go before any writes.")
+            else:
+                rules.append("Follow Caiman V2 Monday / Weekly Growth Review (OUTCOME WORKFLOWS.md section 3 & caiman_v2/CLAUDE_V2_PLAYBOOK.md): "
+                             "pull fresh weekly SQP/Ads/Business/Inventory/Returns with python3 WEEKLY_REFRESH.py plan|finish --project-root . --max-seconds 60 "
+                             "(resolving any catalog_decision with the member's explicit --keep-sku), run python3 FACT_ETL.py sync --project-root . --if-stale --max-seconds 60, "
+                             "and run python3 -m caiman_v2 run --brand-dir . --out-dir outputs/v2. Present the 5-part review from weekly_growth_review + ai_shopping + pnl "
+                             "(7d WoW Business Pulse, 14d Change Outcomes, Lifecycle Graduation & Mode Signals, Top AI Shopping & Listing Sprint, Stock Watch + ready go cards). Wait for explicit go.")
+            return rules
         if workflow == 'advertising-weekly-review' and (guide / 'FINISH_LOCAL_WEEK.py').is_file():
             rules.append("This is the Advertising Weekly Review. Reuse matching saved reports and follow the "
                          "advertising skill for gaps. Keep the weekly close separate. Follow each resume_command "
@@ -3486,7 +3768,13 @@ def suite_reports_plan(root, brand, moment, deadline, steps):
 
 
 def changes_read_start(folder, guide, sequence=None):
-    """How "what last week's changes did" starts in one brand: its kit's MEASURE_CHANGES.py digest of the last week."""
+    """How "what last week's changes did" starts in one brand: Caiman V2 native 14d outcomes (or legacy digest if present)."""
+    if (guide / 'caiman_v2').is_dir():
+        argv = ['-m', 'caiman_v2', 'run', '--brand-dir', str(folder), '--out-dir', str(Path(folder) / 'outputs' / 'v2')]
+        return {'start': {'program': python(), 'argv': argv, 'shell': command_line(argv),
+                          'how': ('Sync SQLite (python3 FACT_ETL.py sync --project-root . --if-stale --max-seconds 60) '
+                                  'and run Caiman V2. Read outputs/v2/decision_package.json -> weekly_growth_review.recent_changes_14d '
+                                  'for settling vs ready-to-judge campaigns and post-edit spend/orders/ACoS.')}}
     program = guide / 'MEASURE_CHANGES.py'
     if not program.is_file():
         return {'start': None, 'problem': ("This brand's kit has no MEASURE_CHANGES.py, so last week's changes can't be read "
@@ -3517,7 +3805,12 @@ def suite_task_steps(root, data, entry, folder, guide):
                     "resume_command and after_resume_command through LOCAL_WORKFLOWS_VERIFIED. Complete the "
                     "Freehand review in operator-output before publishing this brand's decisions. "
                     "If a report still blocks the close, record the brand failed with the outstanding reads and run ID."]
-            if step['step'] == 'growth-review' and (guide / 'GO_LINES.py').is_file():
+            if step['step'] == 'growth-review' and (guide / 'caiman_v2').is_dir():
+                instructions = [
+                    "Read outputs/v2/decision_package.json -> weekly_growth_review and ads_decisions for this brand's "
+                    "Weekly Growth Review. Use the V2 decision package directly instead of legacy V1 review scripts."
+                ]
+            elif step['step'] == 'growth-review' and (guide / 'GO_LINES.py').is_file():
                 review = ("Use the Weekly Growth Review saved by the verified weekly close. If still open, resume "
                           "the same close. Never start a second review." if local_close and closing else
                           "Follow section 3 of this brand's OUTCOME WORKFLOWS.md. Reuse this week's saved review "
@@ -3601,24 +3894,34 @@ def task_for(root, data, entry, resumed, session=None):
         'next for this brand>"}, leaving out a part with nothing in it. The combined note numbers every brand\'s go '
         'lines in one list, so the member can answer go 1 3; nothing changes until they do.',
     ]
-    if (guide / 'CAIMAN_CYCLE.py').is_file():
-        rules.append("After lead review, save every held change in its own brand folder with CAIMAN_CYCLE.py publish "
-                     "--project-root . --date YYYY-MM-DD --hold <full IDs> --reason <why> (add --kind both for weekly). "
-                     "Resume only partial results. Stop on errors. Re-read CHANGE_BATCH.py go-options and match IDs and "
-                     "values to the final review before presenting any choices. A note alone cannot hold a card.")
-    if (guide / 'GO_LINES.py').is_file():
-        rules.append("Follow Freehand in this brand's operator-output skill before publishing recommendations. "
-                     "Reuse that review unless evidence changes. Reconcile new holds before handoff. "
-                     "Use only current go_lines from this brand's outputs/go-lines/latest.json. Use each line's ID as its ref. "
-                     "For the combined list, include all ready lines in order. Copy object, one space and step "
-                     "verbatim into change. Include the list's go_payload_sha256 on each item. "
-                     "Keep held changes, operator-only lines and decisions separate. For an existing selected batch "
-                     'quote its your_go line verbatim, including any "Check first" and quoted rule. Reference the '
-                     "batch ID and line number. Build a batch only for selected changes.")
+    if (guide / 'caiman_v2').is_dir():
+        rules.append("Caiman V2 is the sole decision engine for this brand: read ready changes ONLY from "
+                     "outputs/v2/decision_package.json (ads_decisions and search_term_decisions with a non-empty "
+                     "copy_command). Never read legacy outputs/go-lines/latest.json or run CAIMAN_CYCLE.py, "
+                     "GO_LINES.py, or CHANGE_BATCH.py. In handoff_file's go list, pass ONLY "
+                     '{"ref": "<sha8>:<decision_id>", "package_sha256": "<full_package_sha256>"} '
+                     "(omit change — workspace.py renders every Go line canonically from the signed package; "
+                     "never hand-write free-text change prose), and keep monitor-only and advisory-only items out of go.")
     else:
-        rules.append('Each "go" item is one of this brand\'s CHANGE_BATCH.py build go lines, word for word (its your_go '
-                     'line: a line a rule or a logged change bears on carries "Check first" with the rule line quoted), '
-                     'with the batch ID and the line\'s number as its ref; never a go line written another way.')
+        if (guide / 'CAIMAN_CYCLE.py').is_file():
+            rules.append("Record uncertainty with --note and --reason. Only explicit instructions or specific factual blockers "
+                         "warrant a hold in this brand folder with CAIMAN_CYCLE.py publish "
+                         "--project-root . --date YYYY-MM-DD --hold <full IDs> --basis member|evidence --reason <why> (add --kind both for weekly). "
+                         "Resume only partial results. Stop on errors. Re-read CHANGE_BATCH.py go-options and match IDs and "
+                         "values to the final review before presenting any choices. A note alone cannot hold a card.")
+        if (guide / 'GO_LINES.py').is_file():
+            rules.append("Follow Freehand in this brand's operator-output skill before publishing recommendations. "
+                         "Reuse that review unless evidence changes. Reconcile new holds before handoff. "
+                         "Use only current go_lines from this brand's outputs/go-lines/latest.json. Use each line's ID as its ref. "
+                         "For the combined list, include all ready lines in order. Copy object, one space and step "
+                         "verbatim into change. Include the list's go_payload_sha256 on each item. "
+                         "Keep held changes, operator-only lines and decisions separate. For an existing selected batch "
+                         'quote its your_go line verbatim, including any "Check first" and quoted rule. Reference the '
+                         "batch ID and line number. Build a batch only for selected changes.")
+        else:
+            rules.append('Each "go" item is one of this brand\'s CHANGE_BATCH.py build go lines, word for word (its your_go '
+                         'line: a line a rule or a logged change bears on carries "Check first" with the rule line quoted), '
+                         'with the batch ID and the line\'s number as its ref; never a go line written another way.')
     if not (guide / 'CLIENT_RULES.py').is_file():
         rules.append("This brand's kit is older than Caiman 0.3.57, so its CHANGE_BATCH.py build doesn't check a go list "
                      'against CLIENT_RULES.md: read CLIENT_RULES.md whole before its go list, and on each go line quote '
@@ -5019,20 +5322,48 @@ def clean_handoff(value):
         for index, item in enumerate(raw if isinstance(raw, list) else [raw], 1):
             if isinstance(item, str):
                 item = {main: item}
-            text = text_value(item.get(main)) if isinstance(item, dict) else None
-            if not text:
+            if key == 'go' and isinstance(item, dict):
+                bad_field = next(
+                    (f for f in ('change', 'ref', 'decision_id', 'package_sha256')
+                     if f in item and (
+                         not isinstance(item[f], str)
+                         or (f != 'change' and not item[f].strip())
+                         or item[f].strip().startswith('REPLACE_')
+                     )),
+                    None,
+                )
+                if bad_field is not None:
+                    problems.append('a {} item has an invalid {}'.format(key, bad_field))
+                    continue
+            raw_main = item.get(main) if isinstance(item, dict) else None
+            text = text_value(raw_main)
+            extra = text_value(item.get(other)) or (text_value(item.get(also)) if also else None) if isinstance(item, dict) else None
+            is_v2_id_go = False
+            if key == 'go' and isinstance(item, dict):
+                change_omitted = raw_main is None or (isinstance(raw_main, str) and not raw_main.strip())
+                if change_omitted:
+                    raw_r = str(extra or '').strip()
+                    if raw_r.lower().startswith('go '):
+                        raw_r = raw_r[3:].strip()
+                    has_pinned_ref = bool(re.fullmatch(r'[0-9a-fA-F]{8}:\S.*', raw_r))
+                    has_did_and_sha = (
+                        bool(text_value(item.get('decision_id')))
+                        and isinstance(item.get('package_sha256'), str)
+                        and bool(re.fullmatch(r'[0-9a-fA-F]{64}', item['package_sha256'].strip()))
+                    )
+                    is_v2_id_go = has_pinned_ref or has_did_and_sha
+            if not text and not is_v2_id_go:
                 problems.append('a {} item has no {}'.format(key, main))
                 continue
-            clean = {main: one_line(text, 600)}
-            extra = text_value(item.get(other)) or (text_value(item.get(also)) if also else None)
+            clean = {main: one_line(text, None if key == 'go' else 600)} if text else {main: ''}
             if extra:
                 clean[other] = one_line(extra, 300)
             if key == 'go':
                 if 'number' in item and (type(item['number']) is not int or item['number'] != index):
                     problems.append("a Go item's number does not match its position")
-                for field in ('go_payload_sha256', 'object', 'object_type', 'object_id', 'step', 'from', 'to',
-                              'source', 'pair_id', 'status', 'name', 'brand', 'folder', 'precheck_status',
-                              'review_status', 'hold_reason', 'for_operator'):
+                for field in ('go_payload_sha256', 'package_sha256', 'decision_id', 'object', 'object_type', 'object_id',
+                              'step', 'from', 'to', 'source', 'pair_id', 'status', 'name', 'brand', 'folder',
+                              'precheck_status', 'review_status', 'hold_reason', 'for_operator'):
                     if field in item:
                         clean[field] = item[field]
             items.append(clean)
@@ -5383,6 +5714,295 @@ def _review_engine(folder):
     return None
 
 
+def _is_v2_brand_folder(folder):
+    guide = guide_folder(folder)
+    return (guide / 'caiman_v2').is_dir() and (Path(folder) / 'outputs' / 'v2' / 'decision_package.json').is_file()
+
+
+def _load_v2_guards(folder):
+    import importlib.util
+    guide = guide_folder(folder)
+    pkg_dir = guide / 'caiman_v2'
+    gpath = pkg_dir / 'guards.py'
+    if (pkg_dir.is_dir() and not pkg_dir.is_symlink()
+            and gpath.is_file() and not gpath.is_symlink()
+            and inside_folder(gpath.resolve(), folder)):
+        # Load caiman_v2 as an isolated package rooted at this brand's guide/caiman_v2 so relative imports
+        # (e.g. `from .policy import BrandPolicy` in guards.py) resolve cleanly outside any repo checkout!
+        pkg_key = hashlib.sha256(str(pkg_dir.resolve()).encode('utf-8')).hexdigest()[:16]
+        pkg_name = '_caiman_v2_handoff_' + pkg_key
+        mod_name = pkg_name + '.guards'
+        cached = sys.modules.get(mod_name)
+        if cached is not None and callable(getattr(cached, 'compute_package_sha256', None)):
+            return cached
+        init_path = pkg_dir / '__init__.py'
+        try:
+            pkg_spec = importlib.util.spec_from_file_location(
+                pkg_name,
+                str(init_path) if (init_path.is_file() and not init_path.is_symlink()) else None,
+                submodule_search_locations=[str(pkg_dir)],
+            )
+            if not pkg_spec:
+                return None
+            pkg_mod = importlib.util.module_from_spec(pkg_spec)
+            pkg_mod.__path__ = [str(pkg_dir)]
+            sys.modules[pkg_name] = pkg_mod
+            if pkg_spec.loader and init_path.is_file() and not init_path.is_symlink():
+                pkg_spec.loader.exec_module(pkg_mod)
+            g_spec = importlib.util.spec_from_file_location(mod_name, str(gpath))
+            if not g_spec or not g_spec.loader:
+                return None
+            g_mod = importlib.util.module_from_spec(g_spec)
+            g_mod.__package__ = pkg_name
+            sys.modules[mod_name] = g_mod
+            g_spec.loader.exec_module(g_mod)
+            if callable(getattr(g_mod, 'compute_package_sha256', None)):
+                return g_mod
+            return None
+        except Exception:
+            for k in [k for k in list(sys.modules) if k == pkg_name or k.startswith(pkg_name + '.')]:
+                sys.modules.pop(k, None)
+            # Fail closed when a brand's packaged caiman_v2/guards.py exists but fails to load.
+            return None
+    # Secondary lookup ONLY when testing with minimal stub folders lacking caiman_v2/guards.py
+    try:
+        import caiman_v2.guards as env_guards
+        if callable(getattr(env_guards, 'compute_package_sha256', None)):
+            return env_guards
+    except ImportError:
+        pass
+    return None
+
+
+def _v2_compute_canonical_sha(pkg, folder):
+    """Recompute the canonical V2 package SHA-256 strictly via caiman_v2/guards.py (fail closed if absent)."""
+    gmod = _load_v2_guards(folder)
+    if gmod is None:
+        return None
+    prov = pkg.get('data_provenance') or {}
+    brand = pkg.get('brand') or {}
+    return gmod.compute_package_sha256(
+        str(pkg.get('as_of_date') or ''),
+        str(pkg.get('expires_at') or ''),
+        brand,
+        pkg.get('ads_decisions') or [],
+        pkg.get('search_term_decisions') or [],
+        common_ads_end_day=str(prov['common_ads_end_day']) if prov.get('common_ads_end_day') is not None else None,
+        sb_sd_end_day=str(prov['sb_sd_end_day']) if prov.get('sb_sd_end_day') is not None else None,
+        sb_end_day=str(prov['sb_end_day']) if prov.get('sb_end_day') is not None else None,
+        sd_end_day=str(prov['sd_end_day']) if prov.get('sd_end_day') is not None else None,
+    )
+
+
+def _format_v2_action(act):
+    at = str(act.get('action_type') or '').strip()
+    lbl = str(act.get('label') or act.get('keyword_text') or act.get('placement_key') or act.get('entity_id') or '').strip()
+    bef = act.get('before')
+    aft = act.get('after')
+    if at == 'update_bid' and bef is not None and aft is not None:
+        verb = 'Raise bid' if float(aft) > float(bef) else 'Cut bid'
+        return f"{verb} on '{lbl}' ${float(bef):.2f} → ${float(aft):.2f}"
+    if at == 'update_budget' and bef is not None and aft is not None:
+        verb = 'Raise budget' if float(aft) > float(bef) else 'Cut budget'
+        return f"{verb} '{lbl}' ${float(bef):.2f} → ${float(aft):.2f}"
+    if at == 'update_placement' and bef is not None and aft is not None:
+        verb = 'Raise placement' if float(aft) > float(bef) else 'Lower placement'
+        return f"{verb} '{lbl}' {float(bef):.0f}% → {float(aft):.0f}%"
+    if at == 'pause_campaign':
+        return f"Pause campaign '{lbl}'"
+    if at == 'create_exact_keyword':
+        bid_s = f" @ ${float(aft):.2f}" if aft is not None else ''
+        return f"Add exact keyword '{lbl}'{bid_s}"
+    if at == 'add_negative_exact':
+        return f"Add negative exact '{lbl}'"
+    if bef is not None and aft is not None:
+        return f"{at} '{lbl}' {bef} → {aft}"
+    return f"{at} '{lbl}'".strip()
+
+
+def _format_v2_decision_change(dec):
+    """Build canonical, tamper-proof approval text strictly from digest-authenticated fields
+    (campaign_id, every action in actions[], and every item in requires_review[])."""
+    cid = str(dec.get('campaign_id') or '').strip()
+    did = str(dec.get('decision_id') or '').strip()
+    subj = f"Campaign {cid}" if cid else did
+    acts = dec.get('actions') or []
+    parts = [_format_v2_action(a) for a in acts]
+    action_txt = '; '.join(parts) if parts else str(dec.get('kind') or 'account change')
+    revs = [str(r).strip() for r in (dec.get('requires_review') or []) if str(r).strip()]
+    rev_txt = f" [Review: {'; '.join(revs)}]" if revs else ''
+    return f"{subj}: {action_txt}{rev_txt}"
+
+
+def _canonical_v2_change_key(text):
+    """Normalize only arrow glyph (→ / ->) and whitespace when comparing an optional supplied change
+    against the canonical digest-authenticated V2 change line."""
+    return re.sub(r'\s+', ' ', str(text or '').replace('\u2192', '->')).strip()
+
+
+def _checked_v2_handoff_go(data, handoff, brands, moment=None):
+    """Validate V2 combined Go lines with full execution-grade checks against each brand's live
+    outputs/v2/decision_package.json, generating canonical change text from validated actions."""
+    supplied = handoff.get('go') or []
+    problem = 'The combined list no longer matches the current ready changes. ' + HANDOFF_REVIEW
+    moment = moment or now()
+    if data.get('status') != 'finished':
+        return [], problem
+    started_raw = data.get('started_at')
+    fin_raw = data.get('finished_at')
+    if not started_raw or not fin_raw:
+        return [], problem
+    try:
+        started_dt = dt.datetime.fromisoformat(str(started_raw).replace('Z', '+00:00'))
+        finished_dt = dt.datetime.fromisoformat(str(fin_raw).replace('Z', '+00:00'))
+        if started_dt.tzinfo is None or finished_dt.tzinfo is None:
+            return [], problem
+        if not (started_dt <= finished_dt <= moment):
+            return [], problem
+    except ValueError:
+        return [], problem
+
+    entries = {e.get('folder'): e for e in (data.get('brands') or []) if isinstance(e, dict) and e.get('folder')}
+    brand_by_folder = {b['relative']: b for b in brands}
+    needed_folders = {item.get('folder') for item in supplied if item.get('folder')}
+    pkgs = {}
+    for b in brands:
+        rel_f = b['relative']
+        if rel_f not in needed_folders:
+            continue
+        entry = entries.get(rel_f)
+        if not entry:
+            return [], problem
+        # Mandatory verified run identity (never skip when entry omits seller_id, ads_profile_id, or slug!)
+        entry_seller = str(entry.get('seller_id') or '').strip()
+        entry_profile = str(entry.get('ads_profile_id') or '').strip()
+        entry_slug = str(entry.get('slug') or '').strip()
+        if not entry_seller or not entry_profile or not entry_slug:
+            return [], problem
+        if b.get('seller_id') and str(b['seller_id']).strip() != entry_seller:
+            return [], problem
+        if b.get('ads_profile_id') and str(b['ads_profile_id']).strip() != entry_profile:
+            return [], problem
+        if b.get('slug') and str(b['slug']).strip() != entry_slug:
+            return [], problem
+        pkg_path = Path(b['root']) / 'outputs' / 'v2' / 'decision_package.json'
+        if not pkg_path.is_file() or pkg_path.is_symlink():
+            return [], problem
+        try:
+            pkg = json.loads(pkg_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return [], problem
+        if not isinstance(pkg, dict):
+            return [], problem
+        p_brand = pkg.get('brand') or {}
+        if not isinstance(p_brand, dict):
+            return [], problem
+        # Execution-grade account binding (parity with caiman_v2/guards.py, rejecting divergent connector_slug)
+        p_seller = str(p_brand.get('seller_id') or '').strip()
+        p_profile = str(p_brand.get('ads_profile_id') or '').strip()
+        p_brand_slug = str(p_brand.get('slug') or '').strip()
+        p_conn_slug = str(p_brand.get('connector_slug') or '').strip()
+        if not p_seller or not p_profile or not (p_brand_slug or p_conn_slug):
+            return [], problem
+        if p_seller != entry_seller or p_profile != entry_profile:
+            return [], problem
+        if p_brand_slug and p_brand_slug != entry_slug:
+            return [], problem
+        if p_conn_slug and p_conn_slug != entry_slug:
+            return [], problem
+        # Require explicit ads_execution_mode == 'active' (never default missing mode to active!)
+        raw_mode = p_brand.get('ads_execution_mode')
+        if not isinstance(raw_mode, str) or raw_mode.strip().lower() != 'active':
+            pkgs[rel_f] = ('', {})
+            continue
+        # Mandatory timezone-aware expiry (never accept missing expires_at!)
+        exp_raw = str(pkg.get('expires_at') or '').strip()
+        if not exp_raw:
+            return [], problem
+        try:
+            exp_dt = dt.datetime.fromisoformat(exp_raw.replace('Z', '+00:00'))
+            if exp_dt.tzinfo is None:
+                return [], problem
+            if moment > exp_dt:
+                return [], 'A brand decision package has expired. ' + HANDOFF_REVIEW
+        except ValueError:
+            return [], problem
+        # Mandatory 64-hex canonical SHA-256 equality against package contents!
+        stored_sha = str(pkg.get('package_sha256') or '').strip().lower()
+        if not re.fullmatch(r'[0-9a-f]{64}', stored_sha):
+            return [], problem
+        computed_sha = _v2_compute_canonical_sha(pkg, b['root'])
+        if stored_sha != computed_sha:
+            return [], problem
+        valid = {}
+        for dec in list(pkg.get('ads_decisions') or []) + list(pkg.get('search_term_decisions') or []):
+            if not isinstance(dec, dict):
+                continue
+            did = str(dec.get('decision_id') or '').strip()
+            cmd = str(dec.get('copy_command') or '').strip()
+            acts = dec.get('actions') or []
+            expected_cmd = f"go {computed_sha[:8]}:{did}"
+            if did and cmd == expected_cmd and isinstance(acts, list) and acts and not dec.get('advisory_only'):
+                valid[did] = dec
+        pkgs[rel_f] = (computed_sha, valid)
+
+    checked = []
+    seen_keys = set()
+    for idx, item in enumerate(supplied, 1):
+        rel_f = item.get('folder')
+        b = brand_by_folder.get(rel_f)
+        entry = entries.get(rel_f)
+        if (not b or not entry or type(item.get('number')) is not int or item['number'] != idx
+                or item.get('name') != b['name']
+                or entry.get('id') != item.get('brand') or entry.get('status') != 'done'):
+            return [], problem
+        sha, valid = pkgs.get(rel_f, ('', {}))
+        if not sha:
+            return [], problem
+        for f in ('change', 'ref', 'decision_id', 'package_sha256'):
+            if f in item:
+                if not isinstance(item[f], str):
+                    return [], problem
+                if (f != 'change' and not item[f].strip()) or item[f].strip().startswith('REPLACE_'):
+                    return [], problem
+        if 'package_sha256' in item and item['package_sha256'].strip().lower() != sha:
+            return [], problem
+        raw_ref = (item.get('ref') or '').strip()
+        if raw_ref.lower().startswith('go '):
+            raw_ref = raw_ref[3:].strip()
+        explicit_did = (item.get('decision_id') or '').strip()
+        if raw_ref:
+            # Require explicit <sha8>:<decision_id> binding (never accept bare unpinned decision_id!)
+            if ':' not in raw_ref:
+                return [], problem
+            ref_sha, did = raw_ref.split(':', 1)
+            if ref_sha.strip().lower() != sha[:8]:
+                return [], problem
+            did = did.strip()
+            if explicit_did and explicit_did != did:
+                return [], problem
+        elif explicit_did and 'package_sha256' in item:
+            # Pure structured V2 ID reference: {decision_id, package_sha256} (already matched == sha above).
+            did = explicit_did
+        else:
+            return [], problem
+        if not did or did.startswith('REPLACE_') or did not in valid or (rel_f, did) in seen_keys:
+            return [], problem
+        dec = valid[did]
+        canonical_change = _format_v2_decision_change(dec)
+        # Strict ID-only / canonical contract: omit `change` (rendered canonically from the signed package),
+        # or pass the exact canonical change text. Reject arbitrary free-text prose outright.
+        supplied_change = (item.get('change') or '').strip()
+        if supplied_change:
+            k_sup = _canonical_v2_change_key(supplied_change)
+            k_can = _canonical_v2_change_key(canonical_change)
+            if k_sup not in (k_can, k_can + '.'):
+                return [], problem
+        seen_keys.add((rel_f, did))
+        checked.append(dict(item, change=canonical_change, ref=f"{sha[:8]}:{did}", decision_id=did, package_sha256=sha))
+    return checked, None
+
+
 def checked_run_handoff(root, data, handoff, finishing=False):
     """Validate a complete numbered review on every surface that invites a reply. Never rewrite the archive."""
     result = dict(handoff, go=[], reply=None)
@@ -5391,6 +6011,10 @@ def checked_run_handoff(root, data, handoff, finishing=False):
     result['go_problem'] = HANDOFF_REVIEW
     try:
         if not data.get('started_at'):
+            return result
+        supplied_go = handoff.get('go') or []
+        # Reject non-contiguous or invalid global numbering BEFORE partitioning across engines!
+        if any(type(item.get('number')) is not int or item['number'] != idx for idx, item in enumerate(supplied_go, 1)):
             return result
         brands, check = [], None
         saved = (saved_workspace(root) or {}).get('brands')
@@ -5403,15 +6027,58 @@ def checked_run_handoff(root, data, handoff, finishing=False):
             if any(entry.get(k) and entry[k] != brand.get(k) for k in (
                     'folder', 'name', 'slug', 'ads_profile_id', 'seller_id', 'marketplace', 'currency')):
                 return result
-            brands.append(dict(root=folder, relative=brand['folder'], name=brand['name'], workspace_brands=saved))
+            brands.append(dict(
+                root=folder,
+                relative=brand['folder'],
+                name=brand['name'],
+                slug=brand.get('slug'),
+                seller_id=brand.get('seller_id'),
+                ads_profile_id=brand.get('ads_profile_id'),
+                workspace_brands=saved,
+            ))
             check = check or _review_engine(folder)
-        if not check:
-            return result
-        run = dict(data, status='finished') if finishing else data
-        go, problem = check.checked_handoff_go(dict(handoff, _handoff_run=run), brands, moment=now())
-        if not go or problem:
-            result['go_problem'] = problem or HANDOFF_REVIEW
-            return result
+        moment_now = now()
+        run = dict(data, status='finished', finished_at=data.get('finished_at') or stamp(moment_now)) if finishing else data
+        # Partition validation cleanly by engine (V2 -> decision_package.json, legacy -> dashboard_five),
+        # preserving global numbering and rejecting the entire handoff if either partition fails!
+        v2_folders = {b['relative'] for b in brands if _is_v2_brand_folder(b['root'])}
+        v2_positions = [i for i, item in enumerate(supplied_go) if item.get('folder') in v2_folders]
+        leg_positions = [i for i, item in enumerate(supplied_go) if item.get('folder') not in v2_folders]
+        if v2_positions and not leg_positions:
+            v2_brands = [b for b in brands if b['relative'] in v2_folders]
+            go, problem = _checked_v2_handoff_go(run, handoff, v2_brands, moment=moment_now)
+            if not go or problem:
+                result['go_problem'] = problem or HANDOFF_REVIEW
+                return result
+        elif leg_positions and not v2_positions:
+            if not check:
+                return result
+            go, problem = check.checked_handoff_go(dict(handoff, _handoff_run=run), brands, moment=moment_now)
+            if not go or problem:
+                result['go_problem'] = problem or HANDOFF_REVIEW
+                return result
+        else:
+            if not check:
+                return result
+            v2_sub = [dict(supplied_go[i], number=k) for k, i in enumerate(v2_positions, 1)]
+            leg_sub = [dict(supplied_go[i], number=k) for k, i in enumerate(leg_positions, 1)]
+            v2_brands = [b for b in brands if b['relative'] in v2_folders]
+            leg_brands = [b for b in brands if b['relative'] not in v2_folders]
+            leg_run = dict(run, brands=[e for e in (run.get('brands') or []) if e.get('folder') not in v2_folders])
+            v2_go, v2_prob = _checked_v2_handoff_go(run, dict(handoff, go=v2_sub), v2_brands, moment=moment_now)
+            if not v2_go or v2_prob:
+                result['go_problem'] = v2_prob or HANDOFF_REVIEW
+                return result
+            leg_go, leg_prob = check.checked_handoff_go(dict(handoff, go=leg_sub, _handoff_run=leg_run), leg_brands, moment=moment_now)
+            if not leg_go or leg_prob:
+                result['go_problem'] = leg_prob or HANDOFF_REVIEW
+                return result
+            merged = [None] * len(supplied_go)
+            for pos, line in zip(v2_positions, v2_go):
+                merged[pos] = line
+            for pos, line in zip(leg_positions, leg_go):
+                merged[pos] = line
+            go = [dict(line, number=num) for num, line in enumerate(merged, 1)]
     except Exception:   # A missing or damaged kit cannot authorize a reply.
         return result
     result.pop('go_problem')
@@ -5451,9 +6118,15 @@ def combined_handoff(root, data, session=None):
             unusable |= bool(issues)
         done.append({'brand': entry['id'], 'name': entry['name'], 'status': entry['status'],
                      'line': done_line(entry, own, label), 'checks': list(entry.get('warnings') or [])})
+        is_v2_entry = _is_v2_brand_folder(brand_folder(root, entry))
         for item in own.get('go') or []:
+            raw_chg = item.get('change')
+            if is_v2_entry:
+                chg_out = raw_chg if isinstance(raw_chg, str) else ''
+            else:
+                chg_out = sentence(raw_chg) if text_value(raw_chg) else ''
             line = dict(item, number=len(go) + 1, brand=entry['id'], name=entry['name'], folder=entry['folder'],
-                        change=sentence(item['change']))
+                        change=chg_out)
             unusable |= any(field in item and item[field] != line[field] for field in ('brand', 'name', 'folder'))
             go.append(line)
         asks = list(own.get('need') or [])
@@ -5819,8 +6492,9 @@ def write_flight(root, why, session=None, plugin=None):
             for item in handoff.get('go') or []:
                 if isinstance(item, dict) and text_value(item.get('change')):
                     waiting += 1
+                    chg_lim = None if (item.get('package_sha256') or item.get('decision_id')) else 240
                     lines_wait.append('- {}, waits for your go: {}{}'.format(
-                        item.get('name') or 'a brand', one_line(item['change'], 240), where))
+                        item.get('name') or 'a brand', one_line(item['change'], chg_lim), where))
             for item in handoff.get('need') or []:
                 if isinstance(item, dict) and text_value(item.get('ask')):
                     waiting += 1
@@ -6757,6 +7431,10 @@ def cmd_update(args):
                 result.update(status='done', note='Dry run: nothing changed.' if args.dry_run else 'Updated to the {} kit '
                               '{}.'.format(brand['tier_name'], chosen['version'] or ''),
                               kit_sync_message=data.get('message'), kit_sync_status=data.get('status'))
+                dashboard = data.get('dashboard_refresh')
+                if isinstance(dashboard, dict) and dashboard.get('next_step'):
+                    result['dashboard_refresh'] = dashboard
+                    result['note'] += ' ' + one_line(dashboard['next_step'], 300)
         results.append(result)
     moment = now()
     run_name = None
@@ -6789,6 +7467,9 @@ def cmd_update(args):
     if needs:
         message += ' Needs you: {}.'.format('; '.join('{} ({})'.format(item['name'], one_line(item['note'], 160).rstrip(
             '.')) for item in needs))
+    stale = [item['name'] for item in done if item.get('dashboard_refresh')]
+    if stale:
+        message += ' Refresh the saved dashboard before using it for {}. The kit update is saved.'.format(names(stale))
     pending = [item for item in results if item['status'] == 'partial']
     reply = {'schema': SCHEMA, 'command': 'update', 'workspace': str(root), 'dry_run': bool(args.dry_run),
             'plugin_version': plugin, 'results': results, 'run': run_name,

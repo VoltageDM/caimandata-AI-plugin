@@ -7,12 +7,21 @@
   python3 kit_sync.py download   --descriptor "<saved get_kit_download result>" --out "<folder>"
   python3 kit_sync.py move-aside --folder "<business folder>" --path ".claude/skills/<name>"
 
+For a hosted folder, run the mounted kit's installer after each release:
+  python3 "Install tools/install_kit.py" --refresh-only --project-root "<business folder>" --json
+This runs the installer's after-update steps without placing the kit in the folder.
+Repeat the command to resume a partial refresh. A completed refresh exits 0.
+
 What it keeps: everything the member made. MEMORY.md, memory/, knowledge/, data,
 reports, outputs and every other file that isn't part of the kit stay exactly as
 they are. In CLIENT_RULES.md only the marked block of Caiman's own rules is
 replaced with the kit's; the member's lines outside it stay as they are (a file
 without the block gets it in place of the rules an earlier kit copied in, and a
 line the member wrote inside the block is kept below it as theirs).
+
+After updating the kit, the installer regenerates its own derived results, Go
+list and existing local dashboard from the saved inputs. A paused page refresh
+can be retried without repeating any member decision.
 
 What it replaces: kit files. Before a kit file is replaced, the old copy is moved
 to _previous-kit/<date>/ inside the business folder, so nothing is deleted. The
@@ -43,11 +52,13 @@ itself.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from contextvars import ContextVar
 import datetime as dt
 import errno
 import hashlib
 import http.client
+import importlib.util
 import json
 import math
 import os
@@ -55,6 +66,7 @@ import re
 import shlex
 import shutil
 import socket
+import sqlite3
 import ssl
 import stat
 import subprocess
@@ -349,6 +361,12 @@ SHIPPED_RULES_LINES = frozenset((
     # VIP and GLS+ distinguish sellable stock from future supply.
     '82d4111684e9806b6276842a82b007e7c2d4e382224d01a8a791fda5af91802e',
     '60ab97774dec07be506a9fa50279c8d90c8cc08ffe1146fae7fd8347ff4276b5',
+    # Caiman 1.0.1 (V2.10) VIP & GLS+ rules: V2 dashboard, Buy Box / stock tradeoffs, adaptive 30d rules.
+    '9d6cf04febcc2bb96a27afdec6b258b50dca2b3a885eb06cef2c03f581d0dff9',
+    '2293f91b88104d79905e5644b5ad7e4ebc31265724aaf026a1a50f69224dc8e3',
+    '31b9becedcdd0a76da5a9d4c9d74060d1cbefaed35fb3bb3cd4838a11909ec61',
+    '934b66aa63aa8a1ae060e33515da6bcb936539836f66ae37837f1630742895e2',
+    'ae51182dfd78e00ba3d0cf7994e4bde8dbbdd38f4c01fe626401db693ca150d7',
 ))
 
 # What happened to each item that was moved into _previous-kit (the "kind" in results).
@@ -2611,6 +2629,21 @@ def _placed_by_kit_sync(folder, rel, recorded):
 
 
 _INSTALL_DEADLINE = ContextVar('install_deadline', default=None)
+_MOUNTED_KIT = ContextVar('mounted_kit', default=None)
+
+
+def _refresh_script(root, name):
+    # Hosted data may contain obsolete copies of the tools. Never fall back to them.
+    mounted = _MOUNTED_KIT.get()
+    path = (mounted or root) / name
+    if mounted and (path.is_symlink() or not path.is_file()):
+        raise KitSyncError('Check the mounted kit. {} is missing or linked.'.format(name))
+    return path
+
+
+def _refresh_command(script):
+    # Keep the runner's isolated Python environment in the spawned processes.
+    return [sys.executable] + (['-I'] if _MOUNTED_KIT.get() else []) + ['-B', str(script)]
 
 
 def _remaining(limit=None):
@@ -2722,12 +2755,9 @@ def _install(folder, kit, plugin, tier, switch_tier, dry_run, source_label):
         note = 'This kit goes with Caiman {} and the Caiman plugin here is {}. They work best when they match.'.format(
             kit.core_version, plugin_version)
         if parse_version(plugin_version) < parse_version(kit.core_version):
-            # Caiman 0.3.54 (FLAGS P305): where to look and the buttons' names as of the release, never one fixed path
-            note += (' Update the plugin: in the Claude app, open Customize, then Plugins (in Cowork, open the Cowork tab first); on Caiman choose Update, or on the Caiman marketplace it came from choose Check for updates, and Sync automatically there keeps it current. Those are the names as of November 2026: if the app looks different, Claude\'s help page "Use plugins in Claude" (support.claude.com) has the current steps. Then start a new task. If the app says Caiman is already '
-                     'current, it may be holding an old copy of the Caiman marketplace: remove the marketplace (its '
-                     'menu on the Plugins page), quit and reopen Claude, add it again from the repository '
-                     'VoltageDM/caimandata-AI-plugin and install Caiman from it (the kit\'s TROUBLESHOOTING.md, "The Caiman '
-                     'plugin won\'t update").')
+            note += (' In Claude, open Plugins > Add > Manage marketplaces > caimandata-AI-plugin > '
+                     'Check for updates. Start a new task in this business folder. If the old version persists, '
+                     'follow the plugin update steps in TROUBLESHOOTING.md.')
         notes.append(note)
     if current['present'] and parse_version(current['version'] or '') and parse_version(kit.version or '') \
             and parse_version(kit.version) < parse_version(current['version']):
@@ -3190,6 +3220,57 @@ def _install(folder, kit, plugin, tier, switch_tier, dry_run, source_label):
     return portable_values(result)
 
 
+def refresh_only(folder, tier=None):
+    """Use the release beside this installer and checkpoint only in the business folder."""
+    mounted = Path(__file__).resolve().parent.parent
+    manifest = as_dict(read_json(mounted / 'RELEASE_MANIFEST.json'))
+    kit_tier = norm_tier(manifest.get('kit') or manifest.get('tier'))
+    release = manifest.get('release')
+    revision = manifest.get('source_tree_sha256')
+    if not (kit_tier and core_version_of(manifest) and isinstance(release, str) and release
+            and isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{64}', revision)):
+        raise KitSyncError('Run --refresh-only from Install tools/install_kit.py in the mounted release.')
+    root = Path(folder).expanduser().resolve()
+    if not root.is_dir() or root == mounted or mounted in root.parents or root in mounted.parents:
+        raise KitSyncError('Choose an existing business folder outside the mounted kit.')
+    for rel in ('.caiman', '.caiman/history', '.caiman/active-guidance.json', 'Reports', 'outputs',
+                'outputs/go-lines', 'outputs/go-lines/latest.json', 'Operating Framework',
+                MACHINE_DIR, MACHINE_TEMPLATE, MACHINE_DIR + '/health', MACHINE_TEMPLATE + '/health'):
+        if (root / rel).is_symlink():
+            raise KitSyncError('Cannot refresh a linked workspace path: ' + rel)
+    # GO_LINES writes the account day's copy as well as latest.json.
+    for dated in (root / 'outputs/go-lines').glob('????-??-??.json'):
+        if dated.is_symlink():
+            raise KitSyncError('Cannot refresh a linked workspace path: ' + dated.relative_to(root).as_posix())
+    marker = root / '.caiman' / 'active-guidance.json'
+    pointer = read_json(marker) if marker.exists() else {'schema': 'caiman.active-guidance.v1', 'tier': kit_tier}
+    if not isinstance(pointer, dict) or not pointer:
+        raise KitSyncError('Check the unreadable .caiman/active-guidance.json before refreshing.')
+    if any(t and t != kit_tier for t in (tier, norm_tier(pointer.get('tier')), _detect_folder_tier(root))):
+        raise KitSyncError('The mounted kit does not match the business folder tier.')
+    if pointer.get('refresh_step') == 'kit_files':
+        raise KitSyncError('Finish the interrupted kit file installation before refreshing.')
+    kit = Kit(str(mounted), {}, kit_tier, manifest.get('version'), release, [], [], core_version_of(manifest))
+    result = dict(tier=kit.tier, version=kit.version, release=release, folder=str(root))
+    # Older installs also set refresh_completed. Only trust it for this exact mounted build.
+    identity = dict(release=release, source_tree_sha256=revision)
+    if pointer.get('hosted_refresh') != identity:
+        pointer.pop('refresh_step', None)
+        pointer['hosted_refresh'] = identity
+    elif pointer.get('refresh_completed') is True and not pointer.get('refresh_pending'):
+        return dict(result, status='current', message='This kit release is already refreshed.')
+    token = _MOUNTED_KIT.set(mounted)
+    try:
+        _finish_install_refresh(root, result, pointer, kit)
+    finally:
+        _MOUNTED_KIT.reset(token)
+    if result.get('refresh_pending'):
+        message = 'Refresh paused at {}. '.format(result['refresh_pending'])
+        message += result.get('prerequisite') or 'Repeat the same refresh command to resume.'
+        return dict(result, status='partial', partial=True, message=message)
+    return dict(result, status='refreshed', message='The after-update steps are complete.')
+
+
 def _save_refresh_step(root, pointer, key, prerequisite=None):
     # Resume is safe only after the named prerequisite has been resolved.
     pointer.pop('refresh_prerequisite', None)
@@ -3248,6 +3329,24 @@ def _finish_install_refresh(root, result, pointer, kit):
                 return
     _touch_machine_health_after_update(root)
     _save_refresh_step(root, pointer, None)
+    # Only local installs place tools in the member folder. A mounted kit
+    # has an empty file map and its hosted runner owns the rendered page.
+    # Caiman V2 kits render outputs/v2/Caiman Dashboard V2.html via caiman_v2 run (skip legacy DASHBOARD.py).
+    if (root / 'caiman_v2').is_dir():
+        result['dashboard_refresh'] = dict(status='skipped', reason='caiman_v2_primary')
+    elif 'CLIENT_CONTEXT.py' in kit.files and (root / 'outputs/dashboard').is_dir():
+        script = root / 'CLIENT_CONTEXT.py'
+        if script.is_file() and not script.is_symlink():
+            try:
+                spec = importlib.util.spec_from_file_location('_installed_client_context', script)
+                context = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(context)
+                if hasattr(context, 'refresh_member_dashboard'):
+                    result['dashboard_refresh'] = context.refresh_member_dashboard(
+                        root, force=True, max_seconds=_remaining())
+            except (ImportError, OSError, SyntaxError, ValueError, TypeError, AttributeError):
+                result['dashboard_refresh'] = dict(status='error', next_step=(
+                    'Rebuild the Caiman V2 dashboard with python3 -m caiman_v2 run --brand-dir . --out-dir outputs/v2.'))
 
 
 def _find_today_daily_check_plan(root, now_utc=None):
@@ -3301,7 +3400,7 @@ def _check_daily_check_reads_needed(root, now_utc=None):
     """Caiman 0.5.7: after a real kit update, if today's Daily Check already has a plan.json,
     run a strictly read-only `DAILY_CHECK.py plan --dry-run` (bounded timeout) to surface any
     additional reads needed on the updated kit without touching Reports/ or failing the install."""
-    dc_script = root / 'DAILY_CHECK.py'
+    dc_script = _refresh_script(root, 'DAILY_CHECK.py')
     if not dc_script.is_file() or dc_script.is_symlink():
         return None
     plan_day = _find_today_daily_check_plan(root, now_utc=now_utc)
@@ -3311,8 +3410,7 @@ def _check_daily_check_reads_needed(root, now_utc=None):
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
                    _CAIMAN_FACT_CURRENT_ONLY='1')
         proc = subprocess.run(
-            [sys.executable, '-B', str(dc_script), 'plan', '--dry-run',
-             '--project-root', str(root), '--date', plan_day],
+            _refresh_command(dc_script) + ['plan', '--dry-run', '--project-root', str(root), '--date', plan_day],
             capture_output=True, text=True, env=env, cwd=str(root), timeout=_step_timeout(25),
         )
     except Exception:
@@ -3337,19 +3435,22 @@ def _check_daily_check_reads_needed(root, now_utc=None):
 
 
 def _refresh_go_lines_after_update(root):
-    """Caiman 0.5.8 (FLAGS.md:2150): rebuild outputs/go-lines/latest.json via `GO_LINES.py build --save`
-    after a kit update, guarded so fresh / pre-Deep-Seed folders lacking reports skip cleanly and never
-    fail kit install or update."""
-    gl_script = root / 'GO_LINES.py'
+    """Rebuild legacy outputs/go-lines/latest.json only on pre-V2 kits lacking caiman_v2."""
+    if (root / 'caiman_v2').is_dir() or (_MOUNTED_KIT.get() is not None and (_MOUNTED_KIT.get() / 'caiman_v2').is_dir()):
+        return {'status': 'skipped', 'reason': 'caiman_v2_primary'}
+    gl_script = _refresh_script(root, 'GO_LINES.py')
     if not gl_script.is_file() or gl_script.is_symlink():
         return None
-    has_reports = (root / 'Reports').is_dir() and (
+    # Hosted restores omit empty directories. A saved list still needs the
+    # mounted release's precheck even when Reports was not restored.
+    reports = (root / 'Reports').is_dir()
+    saved_list = (reports or _MOUNTED_KIT.get() is not None) and (root / 'outputs/go-lines/latest.json').is_file()
+    has_reports = reports and (
         (root / 'Reports' / 'daily-check').is_dir()
         or (root / 'outputs' / 'stop-line-checks.jsonl').is_file()
-        or (root / 'outputs' / 'go-lines' / 'latest.json').is_file()
         or (root / 'Reviews' / 'weekly').is_dir()
     )
-    if not has_reports:
+    if not saved_list and not has_reports:
         return {'status': 'skipped', 'reason': 'no saved reports yet'}
     try:
         # Only this final child can rebuild while the pending marker still
@@ -3357,7 +3458,7 @@ def _refresh_go_lines_after_update(root):
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
                    _CAIMAN_FACT_CURRENT_ONLY='1', _CAIMAN_INSTALL_GO_LINES='1')
         proc = subprocess.run(
-            [sys.executable, '-B', str(gl_script), 'build', '--save', '--precheck', '--project-root', str(root)],
+            _refresh_command(gl_script) + ['build', '--save', '--precheck', '--project-root', str(root)],
             capture_output=True, text=True, env=env, cwd=str(root), timeout=_step_timeout(),
         )
     except Exception:
@@ -3396,7 +3497,7 @@ def _refresh_go_lines_after_update(root):
 def _needs_learning_refresh(root):
     """Rebuild prior learning summaries before the first proposal uses them.
     Keep the rule version aligned with MEASURE_CHANGES.WHAT_WORKS_RULES_VERSION."""
-    mc_script = root / 'MEASURE_CHANGES.py'
+    mc_script = _refresh_script(root, 'MEASURE_CHANGES.py')
     if not mc_script.is_file() or mc_script.is_symlink():
         return None
     ww_path = root / 'outputs' / 'what-works.json'
@@ -3406,7 +3507,7 @@ def _needs_learning_refresh(root):
             ww = json.loads(ww_path.read_text(encoding='utf-8', errors='replace'))
             # A legacy worker can only write version 6. Requiring newer output
             # from it would repeat the migration on every install.
-            target = 7 if _supports_flag(root, mc_script.name, 'WHAT_WORKS_RULES_VERSION = 7') else 6
+            target = 7 if _supports_flag(mc_script.parent, mc_script.name, 'WHAT_WORKS_RULES_VERSION = 7') else 6
             if isinstance(ww, dict) and int(ww.get('rules_version') or 0) < target and (
                     (ww.get('results') or 0) > 0 or ww.get('price_tests') or
                     (root / 'outputs' / 'change-reads.jsonl').is_file()):
@@ -3419,7 +3520,7 @@ def _needs_learning_refresh(root):
                     group.get(field) for group in ww.get('groups') or [] if isinstance(group, dict)
                     for field in ('measured_monthly_by_currency', 'measured_profit_monthly_by_currency',
                                   'measured_sell_out_cash_monthly_by_currency'))
-                needs_summary = bool(amounts) and _supports_flag(root, mc_script.name, 'PATTERN_MONEY_SCOPE')
+                needs_summary = bool(amounts) and _supports_flag(mc_script.parent, mc_script.name, 'PATTERN_MONEY_SCOPE')
         except Exception:
             pass
     return needs_summary
@@ -3449,7 +3550,7 @@ def _save_prior_outcomes(root):
 def _refresh_what_works_after_update(root):
     if not _needs_learning_refresh(root):
         return None
-    mc_script = root / 'MEASURE_CHANGES.py'
+    mc_script = _refresh_script(root, 'MEASURE_CHANGES.py')
     try:
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
                    _CAIMAN_FACT_CURRENT_ONLY='1')
@@ -3458,10 +3559,10 @@ def _refresh_what_works_after_update(root):
         except OSError:
             return {'status': 'partial', 'reason': 'backup_failed',
                     'prerequisite': 'Check that the prior outcomes are readable and .caiman/history is writable.'}
-        cmd = [sys.executable, '-B', str(mc_script), 'summary', '--project-root', str(root)]
-        if _supports_flag(root, mc_script.name, '--skip-due'):
+        cmd = _refresh_command(mc_script) + ['summary', '--project-root', str(root)]
+        if _supports_flag(mc_script.parent, mc_script.name, '--skip-due'):
             cmd.append('--skip-due')
-        if _supports_flag(root, mc_script.name, '--max-seconds'):
+        if _supports_flag(mc_script.parent, mc_script.name, '--max-seconds'):
             cmd.extend(['--max-seconds', _child_budget(_step_timeout())])
         proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=str(root), timeout=_step_timeout())
         if proc.returncode in (0, 1) and proc.stdout:
@@ -3480,6 +3581,155 @@ def _refresh_what_works_after_update(root):
     return {'status': 'skipped', 'reason': 'refresh_failed'}
 
 
+def _damaged_store_help():
+    if _MOUNTED_KIT.get():
+        return 'Preserve the damaged fact store and saved reports. Have the hosted folder checked before retrying.'
+    return ('Preserve the damaged fact store and saved reports. With the member’s approval, close all database '
+            'users and pause folder sync. Only on the local computer, in the business folder, run '
+            'python3 "Install tools/install_kit.py" recover-fact-store --folder . --offline '
+            'and repeat the install after a successful rebuild. Never delete database files by hand.')
+
+
+def _recovery_files(root):
+    """Work only in an offline, unlinked local folder with an idle rollback database."""
+    def stop(error):
+        raise error
+
+    for folder, dirs, files in os.walk(root, onerror=stop):
+        for name in dirs + files:
+            path = Path(folder) / name
+            meta = path.lstat()
+            if (stat.S_ISLNK(meta.st_mode) or getattr(meta, 'st_file_attributes', 0) & 0x400
+                    or (stat.S_ISREG(meta.st_mode) and meta.st_nlink != 1)):
+                raise KitSyncError('Recovery requires a local folder without linked files or directories.')
+    if any((root / '.caiman/locks').glob('*.lock')) or any((root / name).exists() for name in (
+            '.caiman-history-seed.lock', '.caiman/pull-reports.lock.json', '.caiman/plan/.writer.lock')):
+        raise KitSyncError('A folder lock is present. Wait for the other work to finish.')
+    db = root / '.caiman/v6/fact_store.sqlite'
+    if not db.is_file() or not (root / 'Reports').is_dir() or not (root / 'FACT_ETL.py').is_file():
+        raise KitSyncError('Recovery requires the installed kit, saved Reports and an existing fact store.')
+    sides = []
+    for path in db.parent.iterdir():
+        if path.name.casefold().startswith(db.name + '-') or path.name.casefold() == '.caiman-journal-probe':
+            if path.name not in (db.name + '-journal', '.caiman-journal-probe') or not path.is_file() or path.stat().st_size:
+                raise KitSyncError('Keep the database and all sidecars together. A journal or other sidecar needs review.')
+            sides.append(path)
+        if path.name.casefold().endswith('.lock'):
+            raise KitSyncError('A fact store lock is present. Wait for the other work to finish.')
+    return db, sorted(sides)
+
+
+def _store_schema(conn):
+    conn.execute('PRAGMA trusted_schema=OFF')
+    objects = set(conn.execute("SELECT type, name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"))
+    required = {'schema_meta', 'ingested_files', 'daily_orders_lines', 'finance_events'}
+    if (not all(('table', name) in objects for name in required)
+            or conn.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchall()
+            != [('caiman.fact-store.v6.0',)]):
+        raise KitSyncError('Unrecognized database. Keep it and its reports together for review.')
+    return objects
+
+
+def _check_recovered_history(old, new, schema):
+    """Require the saved sources and the readable facts to survive a rebuild."""
+    # The covering index can still identify every report even if a page
+    # belonging to the actual file table is unreadable.
+    paths = 'SELECT rel_path FROM ingested_files ORDER BY rel_path'
+    before = {p for p, in old.execute(paths) if p.startswith('Reports/')}
+    if not before or not before.issubset(p for p, in new.execute(paths)):
+        raise KitSyncError('Missing saved reports. Keep the original database and restore the reports before retrying.')
+    for kind, name in schema:
+        if kind != 'table' or name in ('schema_meta', 'ingested_files', 'ingested_file_meta'):
+            continue
+        # Check counts on the data pages. An index may still contain the
+        # old keys even if the table itself cannot be read.
+        query = 'SELECT count(*) FROM "' + name.replace('"', '""') + '" NOT INDEXED'
+        try:
+            count = old.execute(query).fetchone()[0]
+        except sqlite3.DatabaseError as exc:
+            if getattr(exc, 'sqlite_errorcode', 0) & 255 != sqlite3.SQLITE_CORRUPT or not old.in_transaction:
+                raise
+            continue
+        if count and new.execute(query).fetchone()[0] < count:
+            raise KitSyncError('Rebuild lost saved rows in {}. Check for missing or truncated reports. '
+                               'The original is still in place.'.format(name))
+
+
+def recover_fact_store(folder):
+    """Explicit offline recovery only. Never use this path during install or a hosted refresh."""
+    root = Path(folder).expanduser().absolute()
+    if (_MOUNTED_KIT.get() or root.is_symlink() or getattr(root, 'is_junction', lambda: False)()
+            or os.environ.get('CAIMAN_FACT_STORE', '').strip().lower() not in ('', '1', 'true', 'yes', 'on')):
+        raise KitSyncError('Recovery requires the local business folder and its default fact store.')
+    root = root.resolve(strict=True)
+    db, sides = _recovery_files(root)
+    before = db.stat()
+    try:
+        # Keep this descriptor open until SQLite releases its lock. Closing a
+        # second descriptor for the same inode can release POSIX process locks.
+        with db.open('rb') as source:
+            header = source.read(20)
+            if not header.startswith(b'SQLite format 3\0') or header[18:20] != b'\1\1':
+                raise KitSyncError('Unknown or WAL database. Keep the database and sidecars together for review.')
+            with closing(sqlite3.connect(db.as_uri() + '?mode=rw', uri=True, timeout=0)) as old:
+                old.execute('BEGIN EXCLUSIVE')
+                schema = _store_schema(old)
+                if old.execute('PRAGMA quick_check(1)').fetchall() == [('ok',)]:
+                    raise KitSyncError('The database passes SQLite quick_check. No rebuild was made.')
+                archive = Path(tempfile.mkdtemp(prefix='recovery-', dir=str(db.parent)))
+                backup = archive / db.name
+                source.seek(0)
+                digest = hashlib.sha256()
+                with backup.open('xb') as out:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                        digest.update(chunk)
+                        out.write(chunk)
+                    out.flush()
+                    os.fsync(out.fileno())
+                if sha256_file(backup) != digest.hexdigest():
+                    raise KitSyncError('Could not verify the backup. The original is still in place.')
+                for path in sides:
+                    (archive / path.name).touch(exist_ok=False)  # confirmed empty above
+                # Keep the ETL probe and journals separate from the originals.
+                stage = archive / 'rebuild'
+                stage.mkdir()
+                candidate = stage / db.name
+                cmd = _refresh_command(root / 'FACT_ETL.py') + ['sync', '--project-root', str(root), '--db', str(candidate)]
+                proc = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True,
+                                      env=dict(os.environ, CAIMAN_FACT_STORE='0', PYTHONDONTWRITEBYTECODE='1'))
+                data = as_dict(json.loads(proc.stdout or '{}'))
+                if proc.returncode or data.get('status') != 'ok' or not data.get('files_ingested'):
+                    raise KitSyncError('The saved reports did not rebuild successfully. The original is still in place.')
+                if (_recovery_files(root) != (db, sides) or not candidate.is_file()
+                        or list(stage.glob(db.name + '-*'))):
+                    raise KitSyncError('The database files changed during recovery. Keep all files for review.')
+                with closing(sqlite3.connect(candidate.as_uri() + '?mode=ro', uri=True, timeout=0)) as new:
+                    if (not schema.issubset(_store_schema(new))
+                            or new.execute('PRAGMA integrity_check').fetchall() != [('ok',)]
+                            or not new.execute("SELECT 1 FROM ingested_files WHERE rel_path LIKE 'Reports/%'").fetchone()):
+                        raise KitSyncError('The new fact store failed verification. The original is still in place.')
+                    _check_recovered_history(old, new, schema)
+                replacement = candidate.stat()
+                if ((before.st_uid, before.st_gid, before.st_mode) !=
+                        (replacement.st_uid, replacement.st_gid, replacement.st_mode)):
+                    raise KitSyncError('The new file has different ownership or permissions. The original is still in place.')
+                if sha256_file(backup) != digest.hexdigest():
+                    raise KitSyncError('The saved backup changed during recovery. The original is still in place.')
+                after = db.stat()
+                if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                        or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns
+                        or not old.in_transaction):
+                    raise KitSyncError('The original database changed during recovery. Keep all files for review.')
+                # A filesystem that cannot atomically replace a locked file
+                # must fail here. Never retry without the lock or unlink first.
+                os.replace(candidate, db)
+    except (sqlite3.Error, ValueError) as error:
+        raise KitSyncError('Recovery stopped. Keep the database, sidecars and saved reports together. {}'.format(error))
+    saved = archive.relative_to(root).as_posix()
+    return {'status': 'rebuilt', 'backup': saved, 'files_ingested': data['files_ingested'],
+            'message': 'Rebuilt the fact store from saved reports. Original files saved in {}. Repeat the install.'.format(saved)}
+
+
 def _refresh_fact_store_after_update(root):
     """Build/sync `.caiman/v6/fact_store.sqlite` with SQLite rollback protection
     on kit update when Reports/ exist so upgraded folders immediately get V6 SQLite speedups."""
@@ -3487,17 +3737,17 @@ def _refresh_fact_store_after_update(root):
         return {'status': 'skipped', 'reason': 'disabled_by_env'}
     if os.environ.get('CAIMAN_SKIP_KIT_SYNC_ETL', '').strip().lower() in ('1', 'true', 'yes', 'on'):
         return {'status': 'skipped', 'reason': 'skipped_by_env'}
-    etl_script = root / 'FACT_ETL.py'
+    etl_script = _refresh_script(root, 'FACT_ETL.py')
     if not etl_script.is_file() or etl_script.is_symlink():
         return None
     if not (root / 'Reports').is_dir():
         return {'status': 'skipped', 'reason': 'no_reports_dir'}
     try:
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
-        cmd = [sys.executable, '-B', str(etl_script), 'sync', '--project-root', str(root)]
-        if _supports_flag(root, etl_script.name, '--if-stale'):
+        cmd = _refresh_command(etl_script) + ['sync', '--project-root', str(root)]
+        if _supports_flag(etl_script.parent, etl_script.name, '--if-stale'):
             cmd.append('--if-stale')
-        if _supports_flag(root, etl_script.name, '--max-seconds'):
+        if _supports_flag(etl_script.parent, etl_script.name, '--max-seconds'):
             cmd.extend(['--max-seconds', _child_budget(_step_timeout())])
         proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=str(root), timeout=_step_timeout())
         if proc.returncode in (0, 1) and proc.stdout:
@@ -3522,12 +3772,12 @@ def _refresh_fact_store_after_update(root):
                 failure = {}
             if failure.get('status') == 'needs_attention' and failure.get('prerequisite'):
                 return {'status': 'partial', 'reason': failure.get('reason') or 'sync_needs_attention',
-                        'prerequisite': failure['prerequisite']}
+                        'prerequisite': _damaged_store_help() if failure.get('reason') == 'database_needs_attention'
+                        else failure['prerequisite']}
             # Earlier ETL versions returned only an error string.
             if re.search(r'malformed|corrupt|not a database', proc.stderr or '', re.I):
                 return {'status': 'partial', 'reason': 'database_needs_attention',
-                        'prerequisite': 'Preserve the database and saved reports. Have the damaged fact store '
-                                        'checked before retrying the install.'}
+                        'prerequisite': _damaged_store_help()}
             if re.search(r'disk i/o error|readonly database|permission denied|unable to open database',
                          proc.stderr or '', re.I):
                 return {'status': 'partial', 'reason': 'database_access',
@@ -3775,7 +4025,7 @@ def folder_template(folder):
 
 
 def machine_command(root):
-    return 'python3 "{}" update --project-root "{}"'.format(root / 'RUNTIME_UPDATE.py', root)
+    return 'python3 "{}" update --project-root "{}"'.format(_refresh_script(root, 'RUNTIME_UPDATE.py'), root)
 
 
 def vip_machine_step(root, kit, dry_run):
@@ -3799,14 +4049,14 @@ def vip_machine_step(root, kit, dry_run):
         preview.update(status='planned', command=command)
         return preview
     version = parse_version(kit.core_version or kit.version or '')
-    script = root / 'RUNTIME_UPDATE.py'
+    script = _refresh_script(root, 'RUNTIME_UPDATE.py')
     if version is None or version < (0, 3, 0) or not script.is_file():
         return None                       # kits before 0.3.0 update their machine with their own steps
     detail = ''
     data = None
     try:
         timeout = _step_timeout()
-        proc = subprocess.run([sys.executable, str(script), 'update', '--project-root', str(root)],
+        proc = subprocess.run(_refresh_command(script) + ['update', '--project-root', str(root)],
                               capture_output=True, text=True, timeout=timeout, cwd=str(root),
                               env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1',
                                        _CAIMAN_INSTALL_RUNTIME_SECONDS=_child_budget(timeout)))
@@ -4483,6 +4733,13 @@ def _summary(result, current, kit, dry_run, already_current=False):
         else:
             lines.append('- The kit files are in place. Repeat the same install to resume the unfinished refresh '
                          'before using recommendations.')
+    dashboard = result.get('dashboard_refresh') or {}
+    if dashboard.get('status') == 'built':
+        lines.append('- Updated the saved dashboard at ' + dashboard['path'])
+    if dashboard.get('next_step'):
+        lines.append('- ' + dashboard['next_step'])
+        if dashboard.get('resume_command'):
+            lines.append(dashboard['resume_command'])
     blocked = result.get('skills_blocked')
     if blocked:
         lines.append('- ' + _blocked_line(blocked, dry_run))
@@ -4568,11 +4825,10 @@ def _summary(result, current, kit, dry_run, already_current=False):
             lines.append('Next: update the VIP Machine before any other VIP Machine work: ' + machine['command'])
         elif blocked and blocked['skills']:
             lines.append("Next: give the member the skills step above, then carry on with the member's request "
-                         "(CLIENT_START.py), or, if they named none, run NEXT_STEP.py from the business folder and "
-                         "give its next step (the handoff's Next).")
+                         "(CLIENT_START.py) or run Caiman V2 (`python3 -m caiman_v2 run --brand-dir . --out-dir outputs/v2`).")
         else:
-            lines.append("Next: carry on with the member's request (CLIENT_START.py), or, if they named none, run "
-                         "NEXT_STEP.py from the business folder and give its next step (the handoff's Next).")
+            lines.append("Next: carry on with the member's request (CLIENT_START.py) or run Caiman V2 "
+                         "(`python3 -m caiman_v2 run --brand-dir . --out-dir outputs/v2`).")
         dc_topup = result.get('daily_check_reads_needed')
         if isinstance(dc_topup, dict) and isinstance(dc_topup.get('count'), int) and dc_topup['count'] > 0:
             n_reads = dc_topup['count']
@@ -5101,6 +5357,18 @@ def build_parser():
     install_cmd.add_argument('--dry-run', action='store_true', help='Show what would change without changing anything.')
     _add_common(install_cmd)
 
+    recover = commands.add_parser('recover-fact-store', help='Rebuild a damaged local V6 fact store from saved reports.')
+    recover.add_argument('--folder', required=True, help='The local business folder.')
+    recover.add_argument('--offline', action='store_true', required=True,
+                         help='Confirm all database users are closed and folder sync is paused.')
+    recover.add_argument('--json', action='store_true')
+
+    refresh = commands.add_parser('refresh-only', help='Run after-update steps from a mounted kit without installing it.')
+    refresh.add_argument('--project-root', dest='folder', required=True, help='The hosted business folder.')
+    refresh.add_argument('--max-seconds', type=float, default=60., help='Time budget. Repeat to resume.')
+    refresh.add_argument('--tier', help='Require the mounted kit to be vip or gls-plus.')
+    refresh.add_argument('--json', action='store_true', help='Print the result as JSON.')
+
     download = commands.add_parser('download', help='Download the kit zip from the Caiman server without installing it.')
     group = download.add_mutually_exclusive_group(required=True)
     group.add_argument('--descriptor', help="The saved result of the Caiman connector's get_kit_download tool.")
@@ -5154,15 +5422,23 @@ def _resume_install(args, path):
 
 def main(argv=None):
     started = time.monotonic()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ['--refresh-only']:
+        argv[0] = 'refresh-only'
     args = build_parser().parse_args(argv)
     as_json = getattr(args, 'json', False)
     downloaded_dir = None
     token = None
     keep_download = False
     stopped = {'status': 'Kit check stopped: ', 'download': 'Kit download stopped: ',
+               'recover-fact-store': 'Fact store recovery stopped: ',
+               'refresh-only': 'Kit refresh stopped: ',
                'move-aside': 'Nothing was moved: '}.get(args.command, 'Kit install stopped: ')
     try:
-        if args.command == 'install':
+        if args.command == 'recover-fact-store':
+            _emit(recover_fact_store(args.folder), as_json)
+            return 0
+        if args.command in ('install', 'refresh-only'):
             if not math.isfinite(args.max_seconds) or args.max_seconds <= 0:
                 raise KitSyncError('--max-seconds must be a positive number.')
             token = _INSTALL_DEADLINE.set(started + args.max_seconds)
@@ -5171,6 +5447,10 @@ def main(argv=None):
             tier = norm_tier(args.tier)
             if not tier:
                 raise KitSyncError('--tier must be vip or gls-plus.')
+        if args.command == 'refresh-only':
+            result = refresh_only(args.folder, tier)
+            _emit(result, as_json)
+            return 1 if result.get('refresh_pending') else 0
         if args.command == 'move-aside':
             _emit(move_aside(args.folder, args.path, args.dry_run), as_json)
             return 0
@@ -5234,6 +5514,10 @@ def main(argv=None):
         message = ("a file or folder couldn't be read or changed ({}{}), so I stopped. Fix the cause (for example the "
                    'folder\'s permissions) and run the same command again.'.format(
                        error.strerror or error, ': ' + str(where) if where else ''))
+        if args.command == 'recover-fact-store':
+            message = ('Offline rebuild stopped. Keep the original folder and any recovery copies intact. '
+                       'The filesystem may prevent replacement while the database is locked. '
+                       'Do not unlock or replace the file by hand. {}'.format(error.strerror or error))
         if as_json:
             print(json.dumps({'status': 'error', 'message': message}, indent=2))
         else:
