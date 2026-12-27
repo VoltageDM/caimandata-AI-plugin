@@ -3,10 +3,10 @@
     "name": "Caiman Data",
     "url": "https://tools.caimandata.ai"
   },
-  "description": "Run your self-driving Amazon business with Caiman V6: normalized per-brand SQLite Fact Store for fast deterministic Daily Checks, listings, creative, stock, profit, and weekly reviews — nothing changes in your account until you say go. Your VIP or GLS+ skills come with your kit.",
+  "description": "Runs your Amazon business with you: a daily check, a weekly review, ads, listings, images, stock and profit, from your own saved reports. Nothing changes in your account until you say go. Your skills come with your VIP or GLS+ kit.",
   "displayName": "Caiman",
   "homepage": "https://tools.caimandata.ai",
   "mcpServers": "./.mcp.json",
   "name": "caiman-core",
-  "version": "1.0.4"
+  "version": "1.4.0"
 }

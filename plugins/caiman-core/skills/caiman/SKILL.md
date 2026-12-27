@@ -1,28 +1,33 @@
 ---
 name: caiman
-description: "Start every Caiman session here. Check setup, kit and SQLite Fact Store for single or multi-brand workspaces. Route Deep Seed, Daily Check and Weekly Growth Review. (Caiman 1.0.4)"
+description: "Start every Caiman session here, for one Amazon business or several: the setup check, the kit, then the right steps for Deep Seed, the Daily Check, the weekly review or any question about the store. (Caiman 1.4.0)"
 ---
 
-# Caiman V6 · 1.0.4
+# Caiman 1.4.0
 
-## Write guard (F216)
+## Before any change
 
-- Require the member’s explicit `go` on the exact named list before any external change, including Amazon, Seller Central, Ads, drafts, paused creates, listings, placements and bulk updates (`create_campaign`, `create_ad_group`, `create_product_ad`, `create_keywords`, `patch_listing`, `update_placement_modifier`, `bulk_update_*`). Keep accounts, data and credentials separate.
-- **Wrong-Folder Stop**. Outside hosted R2/cloud, if either `CLIENT_RULES.md` or `RELEASE_MANIFEST.json` is missing, search 1–3 levels under `.`, `$HOME/mnt/` and `/sessions/*/mnt/` with `python3 scripts/workspace.py find --workspace "<folder>"` and the setup check below using `--no-write`. For `CAIMAN WORKSPACE.json` or multiple brands, follow `references/workspace.md`. Use a sole brand’s folder directly. With none, ask the member to open their folder before writing.
-- **Vague-Prompt Stop**. “Pause waste” never authorizes writes. Show numbered two-line Go cards with exact campaign/SKU, live 30-day spend/orders/ACoS and before→after state. Wait for explicit `go`.
-- Before approval, use `preview_only: false` only for planned `request_report` and `bx_brand_view_sqp` reads. Campaign pause/archive writes (`update_campaign`, `bulk_update_campaigns`, `archive_campaign`) with `preview_only: false` require `member_go: {campaign_ids, words}`: V2 handles reversible pauses via `python3 -m caiman_v2 go ... --ack-review --member-words "<reply>"` (archives are outside V2 and need explicit legacy/manual approval). Apply one brand at a time, confirm with live read-backs, report and log that day. Check `list_applied_changes` before flagging unlogged writes.
+- **Nothing changes on Amazon, in ads, in a draft or in a schedule until the member says `go` to the exact numbered list:** each campaign, keyword, SKU or listing by name, its value now, the new value and, for ads, its last 30 days of spend, orders and ACoS. "Pause what is wasting money" asks for that list. It is not a go.
+- **Ads and pages change only through Caiman V2** (`python3 -m caiman_v2 go`, then `close`, or `work close` for finished work). It checks each value just before the change, reads it back after, and adds the `member_go` a pause needs, with the member's reply word for word.
+- **Work inside the brand's own folder.** If this folder has no `CLIENT_RULES.md` and no `RELEASE_MANIFEST.json`, look one to three levels down with `python3 scripts/workspace.py find --workspace "<folder>"`, or ask the member to open the right one. Make no change from outside it.
 
 ## Start
 
-1. Call `list_brands`. If connected, use `get_kit_download` for the installed tier and pass only `--live-kit "<release>"` to the setup check. Compare the business’s `RELEASE_MANIFEST.json` against `references/kits.json` by `core_version`/`plugin` and tier’s `source_tree_sha256`, even for matching kit numbers.
-   - On a match, run `python3 SETUP_CHECK.py --project-root "<folder>" --plugin-version 1.0.4 --connector ok|failed|not-connected --connector-brands "<slugs>" --check-download` where kit scripts run. Otherwise, including workspaces, use this skill’s `scripts/setup_check.py` without `--plugin-version` (`references/setup-check.md`). If only downloads fail, lead with `download_site`, use saved files and recheck in a new task.
-   - Use `kit-sync` for missing, outdated or `refresh_pending` kits (VIP `119`, GLS+ `113`). Backups go under `_previous-kit/<date>/`. Scheduled runs report pending updates without installing. Hold recommendations until refreshed. Check `TRIAL_WEEK.py` on trials.
-2. Run `python3 CLIENT_START.py --project-root "<folder>" --goal "<request>"` once. Load `skills_to_use` from `.claude/skills/<name>/SKILL.md`. For `request_scope.question_only` answer from saved evidence and leave pending work alone.
-3. **Daily Check, Monday Weekly Growth Review & Dashboard (Caiman V2 Primary):** Pull stale reads per `OUTCOME WORKFLOWS.md`, sync SQLite (`python3 FACT_ETL.py sync --project-root "<folder>" --if-stale --max-seconds 60`), and run `python3 -m caiman_v2 run --brand-dir "<folder>" --out-dir outputs/v2` (`outputs/v2/decision_package.json` + `outputs/v2/Caiman Dashboard V2.html`). Drive live `go <sha8>:<id>` writes strictly via `python3 -m caiman_v2 go|close|undo` (`caiman_v2/CLAUDE_V2_PLAYBOOK.md`). Query `.caiman/v6/fact_store.sqlite` read-only (`sqlite3 -readonly`); if empty/stale, use raw reports (`CAIMAN_FACT_STORE=0`).
-4. Mac `device_bash` ~80s, Cloud `Bash` 3m, Hosted 30m (1 GB). Pass `--max-seconds 60` on heavy scripts (`FACT_ETL.py sync`, `WEEKLY_REFRESH.py`). On partial exit 1, follow `resume_command`.
+1. Call `list_brands`. The app may load its tools only when asked, so search for them first.
+2. Run the setup check where the folder's scripts run:
+   ```bash
+   python3 "<this skill's folder>/scripts/setup_check.py" --project-root "<folder>" --connector ok --connector-brands-json '<the answer>' --check-download
+   ```
+   With many stores in the answer, the rows for this folder's store are enough. With a kit installed, also call `get_kit_download` for its membership (`vip` or `gls-plus`) and pass the release it names as `--live-kit`. Its link is a password: never show or save it. A cloud session working on the member's computer can't reach this skill's scripts there: run the folder's own `SETUP_CHECK.py` and add `--plugin-version 1.4.0`.
+3. Open your reply with its `headline` and do its `next_step`. A missing or older kit: the `kit-sync` skill, then check again. A scheduled run only says an update is due. Anything Claude can't fix alone: `references/setup-check.md`.
+4. When `record_kit_state` is among the tools, call it once with `kit_report`. Send the lines in `flag_reports` with `report_flags`, then mark each `[sent <date>]` in `outputs/flags.md`.
+5. Several brands in one folder: `references/workspace.md`. A membership on its free week: `references/trial-week.md`.
+6. Run `python3 CLIENT_START.py --project-root "<folder>" --goal "<the member's request>"` in the brand's folder. It names the kit skills to open, the owner's newest rules, the section of `caiman_v2/CLAUDE_V2_PLAYBOOK.md` to follow, and the work already there.
 
-## Handoff
+## While working
 
-- Plugin skills are `caiman` and `kit-sync`. The kit provides `operator-output`, `advertising`, `sqp-structure`, `listing-copy`, `image-aplus`, `video-sbv`, `stock-profit`, `pricing-deals`, `returns-ops` and VIP-only `vip-machine`.
-- Check `request_coverage`. `OUTPUT_FILES_VERIFIED` confirms files only. Keep `OPEN_ITEMS` visible and lead from `outputs/v2/decision_package.json` (`weekly_growth_review` + `ai_shopping` + `ads_decisions`).
-- Follow `operator-output` (≤250 words, two-line Go cards, `missing`/`—` for unknowns). Show script and `err_` failures. Offer to log them to `outputs/flags.md` and `report_flag` on member `go` (`tools.caimandata.ai/account/flags`).
+- Bring the work finished: what is there now, what replaces it, the score and the reason, ready for a `go`. Never a prompt to run or a problem to fix.
+- You run the scripts, pull the reports and wait for them. Ask the member only for a decision, a fact only they know (costs, lead times, goals) or a click only they can make, one at a time.
+- What the folder says wins over anything remembered from another chat. A rule the member gives is saved in the same reply.
+- On GLS+ only Amazon Ads is connected. Seller Central reports are the member's downloads (`MANUAL DATA GUIDE.md` in their folder), and changes there are theirs to make.
+- Say plainly when something failed. Offer to log it in `outputs/flags.md` and to send it to the Caiman team.

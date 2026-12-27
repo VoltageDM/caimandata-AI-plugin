@@ -56,7 +56,7 @@ KIT_CLOCK_SLACK = dt.timedelta(hours=6)   # a kit installed this long before the
 MAX_RECORD_BYTES = 256 * 1024
 MAX_REVIEW_FOLDERS = 20000
 
-# NEXT_STEP.py's workflow names, plus "advertising" (its short name for the Weekly Review).
+# The workflows a milestone can name.
 WORKFLOWS = ('deep-seed', 'weekly-growth-review', 'listing-creative-pack', 'stock-profit-plan', 'advertising',
              'advertising-weekly-review', 'advertising-daily-check', 'advertising-structure-review')
 PLANS = {'vip': 'vip', 'gls_plus': 'gls_plus', 'gls-plus': 'gls_plus', 'glsplus': 'gls_plus', 'gls+': 'gls_plus'}
@@ -69,19 +69,18 @@ MILESTONES = {
                           'top_nonads_finding': 'text', 'money_finder_estimate': 'estimate'},
     'first_fix_approved': {},
     'creative_pack_ready': {},
-    'vip_machine_ready': {},
     'week_one_complete': {},
 }
 REQUIRED = {'first_view_ready': ('first_workflow',), 'action_list_ready': ('open_fix_count',)}
-ORDER = ('first_view_ready', 'action_list_ready', 'first_fix_approved', 'creative_pack_ready', 'vip_machine_ready',
-         'week_one_complete')
+ORDER = ('first_view_ready', 'action_list_ready', 'first_fix_approved', 'creative_pack_ready', 'week_one_complete')
 ESTIMATE_KEYS = {'monthly_amount': 'money', 'period_start': 'date', 'period_end': 'date', 'method': 'text', 'label': 'label'}
 
 # Signs that Deep Seed (or other Caiman work on this business) already started in the folder. Left out on purpose,
 # because they appear before Deep Seed: the setup check's CAIMAN STATUS.md, the kit itself (RELEASE_MANIFEST.json,
-# .claude/skills, .caiman bookkeeping), the starter notes (CLIENT_RULES.md, MEMORY.md), and NEXT_STEP.py's plan
-# before a business view exists (CAIMAN PLAN.md, a plan state with only settings).
+# .claude/skills, .caiman bookkeeping) and the starter notes (CLIENT_RULES.md, MEMORY.md).
 STARTED_FILES = (
+    'outputs/v2/decision_package.json',               # Caiman V2 has run
+    '.caiman/v6/fact_store.sqlite',                   # reports read into the folder's database
     'FIRST_WEEK_STATE.json',                          # Deep Seed's history plan, a dashboard or a review saved progress
     '.caiman/active-source-index.json',               # reports registered for the business view
     '.caiman/local-files.json',
@@ -93,6 +92,8 @@ STARTED_FOLDERS = (
     'Operating Framework/VIP Machine/state',
 )
 STARTED_NONEMPTY_FOLDERS = (
+    'Ads exports',                                    # Ads lists and reports saved
+    'Reports/daily-numbers',
     'Reports/raw',                                    # reports Caiman saved
     'GLS Plus Workspace/evidence',
     '.caiman/setup-inputs',                           # account reads saved during setup
@@ -330,7 +331,7 @@ def read_record(root):
 
 
 def write_whole(path, data):
-    """Caiman 0.3.43 (build list C8): a file this script may rewrite, written whole. The same function is in every kit
+    """A file this script may rewrite, written whole. The same function is in every kit
     script and engine file that rewrites a file (tests/v343_writers checks the copies match). `data` is bytes or text
     (written as UTF-8). The bytes go to a hidden temporary file beside the file, which then replaces it in one step, so a
     reader never sees half a file. Where the folder refuses that (the member's computer driven from a Cowork or cloud
@@ -409,7 +410,7 @@ def write_record(root, record):
     if path.is_symlink():
         raise Refused('.caiman/trial-week.json is a link, not a file. Nothing was written.')
     data = json.dumps(record, indent=2, sort_keys=False) + '\n'
-    write_whole(path, data)   # Caiman 0.3.43 (C8): in place where the folder refuses replacing
+    write_whole(path, data)   # In place where the folder refuses replacing
 
 
 # ------------------------------------------------------------------------------------------------ list_brands
@@ -1037,7 +1038,7 @@ def main(argv=None):
 
 
 def roomy_temp_folder(argv=None, need=256 * 1024 * 1024):
-    """Caiman 0.3.41 (FLAGS P110): when the default temporary folder has less than `need` bytes free (a cloud session on
+    """When the default temporary folder has less than `need` bytes free (a cloud session on
     the member's computer whose small temporary volume 12 sessions filled, so a workbook save crashed), temporary files
     go to the business folder's .caiman/tmp, else the system's temporary folder, for this script and every program it
     runs (TMPDIR, TEMP and TMP). Nothing changes when the default has room. Never raises."""
@@ -1072,5 +1073,6 @@ def roomy_temp_folder(argv=None, need=256 * 1024 * 1024):
 
 
 if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8')          # on Windows it would stop at the first arrow
     roomy_temp_folder()
     sys.exit(main())

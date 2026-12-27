@@ -1,13 +1,13 @@
 {
   "schema": "caiman.plugin-kits.v1",
-  "plugin": "1.0.4",
+  "plugin": "1.4.0",
   "kits": {
-    "vip": 119,
-    "gls-plus": 113
+    "vip": 125,
+    "gls-plus": 119
   },
-  "about": "The kit numbers this Caiman plugin goes with, one per membership, for the setup check: a live kit past them means a newer plugin is out. build.py keeps it in step with its TIERS and plugin.json.",
   "source_tree_sha256": {
-    "vip": "cce32aae11db33f3de0739847a247deda8fa3ac01c89dd27eb61bd4342c874e1",
-    "gls-plus": "361f3b924b4cf1602a2feb2b3fc631341463a372927c705f2e25c17f63c00d44"
-  }
+    "vip": "676ba769b123bc62c22004ca5c4217d1320cc0493303cae9677af022d8f67ec4",
+    "gls-plus": "db4b2524092c317a50e23425122d09bcdbf2d1d1932d07ad03b5ff0c74bac724"
+  },
+  "about": "The kits this plugin goes with. The setup check compares the live kits with them. The build writes this file."
 }
