@@ -1,9 +1,9 @@
 ---
 name: caiman
-description: "Start every Caiman session here, for one Amazon business or several: the setup check, the kit, then the right steps for Deep Seed, the Daily Check, the weekly review or any question about the store. (Caiman 1.4.0)"
+description: "Start every Caiman session here, for one Amazon business or several: the setup check, the kit, then the right steps for Deep Seed, the Daily Check, the weekly review or any question about the store. (Caiman 1.4.1)"
 ---
 
-# Caiman 1.4.0
+# Caiman 1.4.1
 
 ## Before any change
 
@@ -18,11 +18,11 @@ description: "Start every Caiman session here, for one Amazon business or severa
    ```bash
    python3 "<this skill's folder>/scripts/setup_check.py" --project-root "<folder>" --connector ok --connector-brands-json '<the answer>' --check-download
    ```
-   With many stores in the answer, the rows for this folder's store are enough. With a kit installed, also call `get_kit_download` for its membership (`vip` or `gls-plus`) and pass the release it names as `--live-kit`. Its link is a password: never show or save it. A cloud session working on the member's computer can't reach this skill's scripts there: run the folder's own `SETUP_CHECK.py` and add `--plugin-version 1.4.0`.
+   With many stores in the answer, the rows for this folder's store are enough. With a kit installed, also call `get_kit_download` for its membership (`vip` or `gls-plus`) and pass the release it names as `--live-kit`. Its link is a password: never show or save it. A cloud session working on the member's computer can't reach this skill's scripts there: run the folder's own `SETUP_CHECK.py` and add `--plugin-version 1.4.1`.
 3. Open your reply with its `headline` and do its `next_step`. A missing or older kit: the `kit-sync` skill, then check again. A scheduled run only says an update is due. Anything Claude can't fix alone: `references/setup-check.md`.
 4. When `record_kit_state` is among the tools, call it once with `kit_report`. Send the lines in `flag_reports` with `report_flags`, then mark each `[sent <date>]` in `outputs/flags.md`.
 5. Several brands in one folder: `references/workspace.md`. A membership on its free week: `references/trial-week.md`.
-6. Run `python3 CLIENT_START.py --project-root "<folder>" --goal "<the member's request>"` in the brand's folder. It names the kit skills to open, the owner's newest rules, the section of `caiman_v2/CLAUDE_V2_PLAYBOOK.md` to follow, and the work already there.
+6. Run `python3 CLIENT_START.py --project-root "<folder>" --goal "<the member's request>"` in the brand's folder. It names the owner's newest rules, the section of `caiman_v2/CLAUDE_V2_PLAYBOOK.md` to follow, the tools for it and the work already there. The kit has no skills to open: read `OPERATOR_GUIDE.md`.
 
 ## While working
 

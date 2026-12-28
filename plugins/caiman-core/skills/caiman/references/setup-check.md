@@ -28,10 +28,10 @@ An older "Caiman" connector that fails can be removed, but if scheduled tasks us
 
 A 403 from the proxy while the connector works: Settings, Capabilities, Create and edit files. Turn on "Use the internet while making files" and add `tools.caimandata.ai` under Allowed websites. On Team or Enterprise the organization's owner does it. It counts from the next task. A 403 on one link means the link expired: ask for a new one. A 5xx means try again later. Meanwhile work from saved files, or install a kit zip the member saved from Get Caiman (`kit-sync`, `--zip`).
 
-## `.claude/skills/` can't be written
+## Old skills in `.claude/skills/` won't move
 
-`why: locked` means another program holds the folder: close it and install again. Otherwise the member does it once: open the kit zip, show hidden files (Cmd+Shift+. on a Mac), rename the folder's `.claude/skills` to `skills-old`, copy the zip's `skills` in, and start a new chat.
+The app or another program holds them. Close it and run the update again. Otherwise the member does it once: show hidden files (Cmd+Shift+. on a Mac), delete the folders the update named from `.claude/skills`, keep their own, and start a new chat.
 
 ## Approvals and old copies
 
-Reads can be on "Always allow"; writes stay on "Needs approval". Old copies of Caiman skills in the member's account are listed as `old_skills`: use the folder's own, and say once how to delete the others.
+Reads can be on "Always allow"; writes stay on "Needs approval". Old copies of Caiman skills in the member's account are listed as `old_skills`: don't follow them, and say once how to delete them.

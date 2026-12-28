@@ -3,10 +3,10 @@
     "name": "Caiman Data",
     "url": "https://tools.caimandata.ai"
   },
-  "description": "Runs your Amazon business with you: a daily check, a weekly review, ads, listings, images, stock and profit, from your own saved reports. Nothing changes in your account until you say go. Your skills come with your VIP or GLS+ kit.",
+  "description": "Runs your Amazon business with you: a daily check, a weekly review, ads, listings, images, stock and profit, from your own saved reports. Nothing changes in your account until you say go. The guides and tools come with your VIP or GLS+ kit.",
   "displayName": "Caiman",
   "homepage": "https://tools.caimandata.ai",
   "mcpServers": "./.mcp.json",
   "name": "caiman-core",
-  "version": "1.4.0"
+  "version": "1.4.1"
 }

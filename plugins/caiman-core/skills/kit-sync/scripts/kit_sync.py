@@ -23,9 +23,9 @@ and this one doesn't goes there too, also when a kit was unzipped by hand: Insta
 which files those were. CLAUDE.md is merged: only the section between the CAIMAN KIT START and CAIMAN KIT END lines is
 replaced, and the member's own notes outside it stay as they are.
 
-The membership's skills come with the kit and go in .claude/skills/, where Claude finds them. Old copies of them elsewhere
-(.agents/skills, .caiman-tools, the retired Skills/ folder, renamed copies) move aside only when they are unchanged; a copy with
-changes stays, and the summary says so. move-aside moves it later if the member wants Caiman's version instead.
+Kits through 1.4.0 put skills in .claude/skills/. A kit ships none now: an install moves those aside, also one the member changed, and
+names it. The member's own skills stay. Older copies elsewhere (.agents/skills, .caiman-tools, the retired Skills/ folder, renamed
+copies) move aside only when they are unchanged; move-aside moves a changed one if the member wants.
 
 tidy does the putting aside alone, for the kit that is already in the folder: an older plugin's installer doesn't know what this kit
 dropped, and unpacking a zip by hand puts nothing aside. The first sync after an update runs it by itself.
@@ -1667,6 +1667,21 @@ def earlier_kit_leftovers(root, kit_paths):
     return found
 
 
+def edited_kit_skills(root, kit_paths):
+    """SKILL.md pages of skills this kit no longer has that the member changed: Claude would go on loading them. The path is one a
+    kit used, and the page still carries the version tag the build puts in its description."""
+    found = []
+    for rel in sorted(rel for rel in _EARLIER if skill_of(rel) and rel.count('/') == 3 and rel.endswith('/SKILL.md') and rel not in kit_paths):
+        path = root / rel
+        try:
+            if stat.S_ISREG(os.lstat(str(path)).st_mode) and re.search(r'\(Caiman \d+\.\d+\.\d+\)', path.read_text(encoding='utf-8', errors='replace')[:4000]) \
+                    and not shipped_before(rel, sha256_file(path)):
+                found.append(rel)
+        except OSError:
+            pass
+    return found
+
+
 def known_kit_versions(root, recorded):
     """path -> SHA-256 values of the copies Caiman put at that path: install records, the files the
     installed kit lists (a skill the member copied in by hand, for example), plus the entry-point forwarders
@@ -2047,6 +2062,9 @@ def _install(folder, kit, plugin, tier, switch_tier, dry_run, source_label, tidy
     # Fallback for kits unpacked by hand (no .caiman/kit-installations/) or prior upgrades that left unchanged
     # retired files on disk: retire byte-identical copies listed in RELEASE_MANIFEST.json / _previous-kit/.
     retire += [rel for rel in manifest_kit_leftovers(root, kit.files, include_current=True) if rel not in retiring]
+    edited = [rel for rel in ([] if hidden else edited_kit_skills(root, kit.files)) if rel not in retire]
+    retire += edited
+    retire_edited += edited
     retire += [rel for rel in OLD_PAGES if (root / rel).is_file() and not (root / rel).is_symlink()]
     left_in_place = []
     retire += old_skills_folder(root, retire, kit.files, left_in_place)
@@ -2070,7 +2088,7 @@ def _install(folder, kit, plugin, tier, switch_tier, dry_run, source_label, tidy
                                                                   if in_claude(item['path'])]
                      + [rel for action, rel, _data in changes if action == 'move' and in_claude(rel)])
     blocked = None
-    if hidden:
+    if hidden and skill_dirs:
         blocked = {'why': 'hidden', 'skills': list(skill_dirs), 'left': []}
     elif skills_access == 'read-only' and (claude_writes or claude_others or folder_moves):
         blocked = {'why': 'read-only', 'left': sorted(set(claude_others) - set(claude_writes)),
@@ -2821,6 +2839,9 @@ def _rules_lines(rules, dry_run):
 
 def _blocked_line(blocked, dry_run):
     """The summary line for kit skills the app didn't let this program install in .claude/skills/."""
+    if not blocked['skills']:
+        return ("Old Caiman skills in {}/ {}: {}. Claude still loads them, and this kit has replaced them. Run the update again once nothing holds "
+                'those folders, or delete them by hand.'.format(KIT_SKILLS, "wouldn't move" if dry_run else "couldn't be moved", listing(blocked['left'])))
     rest = 'Everything else would be installed.' if dry_run else 'Everything else was installed.'
     by_hand = 'Add {} by hand: {}.'.format('it' if len(blocked['skills']) == 1 else 'them', SKILLS_BY_HAND)
     if blocked['why'] == 'hidden':
@@ -2958,7 +2979,7 @@ def kit_status(folder, plugin=None, tier=None):
     listed = sorted(name for name in listed if isinstance(name, str)) if isinstance(listed, list) else []
     names |= set(listed)
     have = parse_version(current.get('core_version') or '')
-    kit_has_skills = bool(have and have >= (0, 3, 1))
+    kit_has_skills = bool(listed and have and have >= (0, 3, 1))
     skills_access = claude_skills_access(root)
     copies = find_skill_copies(root, names, (plugin or {}).get('root'), listed if kit_has_skills else ())
     need = parse_version(want_version or '')
@@ -3063,7 +3084,7 @@ def kit_status(folder, plugin=None, tier=None):
                                               SKILLS_BY_HAND))
     # Files earlier kits left behind that the current kit no longer ships (including manual-unzip upgrades).
     kit_paths = set(manifest_hashes) if current['present'] and not side else set()
-    leftovers = sorted(set(earlier_kit_leftovers(root, kit_paths))
+    leftovers = sorted(set(earlier_kit_leftovers(root, kit_paths)) | set(edited_kit_skills(root, kit_paths))
                        | set(manifest_kit_leftovers(root, kit_paths, include_current=False))) if kit_paths else []
     if verdict == 'current' and leftovers:
         verdict = 'old-files'

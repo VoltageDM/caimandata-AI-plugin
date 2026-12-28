@@ -1,13 +1,13 @@
 {
   "schema": "caiman.plugin-kits.v1",
-  "plugin": "1.4.0",
+  "plugin": "1.4.1",
   "kits": {
-    "vip": 125,
-    "gls-plus": 119
+    "vip": 126,
+    "gls-plus": 120
   },
   "source_tree_sha256": {
-    "vip": "676ba769b123bc62c22004ca5c4217d1320cc0493303cae9677af022d8f67ec4",
-    "gls-plus": "db4b2524092c317a50e23425122d09bcdbf2d1d1932d07ad03b5ff0c74bac724"
+    "vip": "c749323d15c8f4df087cc0fe68e13a523170549f9ff28bbf63ea3ef04333279f",
+    "gls-plus": "f1c254274386d7d0581916fd52531d58802b6b41fb4d77002d107c017bd622b2"
   },
   "about": "The kits this plugin goes with. The setup check compares the live kits with them. The build writes this file."
 }

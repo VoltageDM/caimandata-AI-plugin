@@ -1,6 +1,6 @@
 ---
 name: kit-sync
-description: "Installs or updates a member's Caiman kit (scripts, guides and skills) in their business folder. The member's own files stay as they are, and every replaced kit file is kept in _previous-kit. (Caiman 1.4.0)"
+description: "Installs or updates a member's Caiman kit (scripts and guides) in their business folder. The member's own files stay as they are, and every replaced kit file is kept in _previous-kit. (Caiman 1.4.1)"
 ---
 
 # Install or update the kit
@@ -20,5 +20,5 @@ description: "Installs or updates a member's Caiman kit (scripts, guides and ski
 - Only kit files are replaced, and the old ones move to `_previous-kit/<date>/`. Reports, outputs, rules, notes and data stay. In `CLAUDE.md` only Caiman's marked block changes. In `CLIENT_RULES.md` Caiman's own old rules come out, and every line of the owner's stays.
 - A damaged database is rebuilt from the saved reports, and the damaged file is kept beside it. If it says `database_needs_attention`, close other Caiman sessions on this folder and repeat. Never delete a lock, a journal or the database by hand.
 - A different membership's kit needs the member's yes, then `--switch-tier`.
-- Extra copies of kit skills that `status` finds: ask, then `move-aside --folder "<folder>" --path ".claude/skills/<name>"`.
-- Skills come only with the kit and the plugin. Never ask a member to upload one.
+- The kit has no skills of its own: an update moves the old ones out of `.claude/skills/` and leaves the member's. For an old copy `status` still finds: ask, then `move-aside --folder "<folder>" --path ".claude/skills/<name>"`.
+- Never ask a member to upload a skill.

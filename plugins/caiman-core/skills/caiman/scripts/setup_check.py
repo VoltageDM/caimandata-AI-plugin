@@ -358,24 +358,21 @@ def check_data(root, zone_note=''):
 
 
 def check_old_skills(root, plugin):
-    """Copies of the kit's skills Claude can load from outside this folder: old instructions beside the current ones."""
-    names = {path.parent.name for path in (root / '.claude' / 'skills').glob('*/SKILL.md')} | {'vip-machine'}
-    home, found = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / 'skills', []
+    """Copies of a kit's skills Claude still loads from the member's account. Kits ship none now, so every one is old instructions."""
+    home, found = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / 'skills', set()
     for folder in [home, Path('/mnt/skills/user'), Path('/mnt/skills/private'), Path('/mnt/skills/organization')] + sorted((home / 'synced').glob('*')):
         for path in sorted(folder.glob('*/SKILL.md')) if folder.is_dir() else ():
-            if path.parent.name in names:
-                try:
-                    said = re.search(r'\(Caiman (\d+)\.(\d+)\.(\d+)\)', path.read_text(encoding='utf-8', errors='replace')[:4000])
-                except OSError:
-                    continue
-                now = re.match(r'(\d+)\.(\d+)\.(\d+)', plugin or '')
-                if not (said and now and tuple(map(int, said.groups())) >= tuple(map(int, now.groups()))):
-                    found.append(path.parent.name)
+            try:
+                tagged = re.search(r'\(Caiman \d+\.\d+\.\d+\)', path.read_text(encoding='utf-8', errors='replace')[:4000])
+            except OSError:
+                continue
+            if path.parent.name == 'vip-machine' or tagged and path.parent.name not in ('caiman', 'kit-sync'):
+                found.add(path.parent.name)
     if not found:
         return None
-    return check('old_skills', 'Old skill copies', ATTENTION, 'Claude also loads old copies of Caiman skills from your account: {}.'.format(', '.join(sorted(set(found)))),
-                 "Use this folder's .claude/skills/<name>/SKILL.md, not those. Say once how to delete them.",
-                 'In Claude: Customize, Skills, open each of these, Delete. The current ones come with your kit.')
+    return check('old_skills', 'Old skill copies', ATTENTION, 'Claude also loads old copies of Caiman skills from your account: {}.'.format(', '.join(sorted(found))),
+                 "Don't follow them: OPERATOR_GUIDE.md and the playbook replaced them. Say once how to delete them.",
+                 'In Claude: Customize, Skills, open each of these, Delete.')
 
 
 # ---------------------------------------------------------------- flags the member said to send, and the kit report
